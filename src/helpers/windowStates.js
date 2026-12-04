@@ -22,23 +22,50 @@
  * along with gnome-shell extension GNOME Window State Manager.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 
 import { Logger } from './logger.js';
-import { Window, isEligibleWindow } from './window.js';
+import { Window, getWindowClass, isEligibleWindow } from './window.js';
 
+const STATE_FILE_NAME = 'gnome-window-state-manager.json';
 const MAX_STATE_FILE_BYTES = 1024 * 1024; // 1 MiB
+const MAX_STORED_RESOLUTIONS = 16;
+const MAX_ENTRIES_PER_RESOLUTION = 200;
 const DISPLAY_SIZE_KEY_RE = /^\d+x\d+$/;
 
+/**
+ * Evicts the oldest keys from a null-prototype dictionary until its size
+ * does not exceed `maxKeys`.
+ *
+ * @param {Record<string, unknown>} obj - Dictionary whose keys are ordered by recency.
+ * @param {number} maxKeys - Maximum number of keys to retain.
+ * @returns {boolean} `true` if one or more keys were evicted.
+ */
+function pruneToLimit(obj, maxKeys) {
+  const keys = Object.keys(obj);
+  if (keys.length <= maxKeys) return false;
+
+  const evictCount = keys.length - maxKeys;
+  for (let i = 0; i < evictCount; i++) {
+    delete obj[keys[i]];
+  }
+  return true;
+}
+
+/**
+ * Manages in-memory and on-disk window layout snapshots keyed by virtual display
+ * size (`"<width>x<height>"`) and per-application instance slot (`"<wm_class>:<n>"`).
+ */
 export class WindowStates {
+  /**
+   * Initializes file paths, async cancellation state, and an empty in-memory layout store.
+   */
   constructor() {
     this.savePath = GLib.build_filenamev([
       GLib.get_user_config_dir(),
-      'gnome-window-state-manager.json',
+      STATE_FILE_NAME,
     ]);
     this._file = Gio.File.new_for_path(this.savePath);
     this._cancellable = new Gio.Cancellable();
@@ -50,6 +77,13 @@ export class WindowStates {
     this.windowStates = Object.create(null);
   }
 
+  /**
+   * Validates and normalizes parsed JSON into a null-prototype layout map,
+   * dropping malformed entries and enforcing bounded LRU limits.
+   *
+   * @param {unknown} parsed - Untrusted output from `JSON.parse`.
+   * @returns {Record<string, Record<string, Window>>} Validated layout map.
+   */
   static sanitizeState(parsed) {
     const sanitized = Object.create(null);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -73,12 +107,20 @@ export class WindowStates {
         if (!Window.isValidSavedEntry(rawEntry)) continue;
         cleanLayout[persistentKey] = new Window(rawEntry);
       }
+      pruneToLimit(cleanLayout, MAX_ENTRIES_PER_RESOLUTION);
       sanitized[sizeKey] = cleanLayout;
     }
 
+    pruneToLimit(sanitized, MAX_STORED_RESOLUTIONS);
     return sanitized;
   }
 
+  /**
+   * Cancels any in-flight asynchronous disk reads/writes and releases GIO resources.
+   * Must be called from `Extension.disable()`.
+   *
+   * @returns {void}
+   */
   destroy() {
     this._destroyed = true;
     this._loaded = false;
@@ -91,17 +133,75 @@ export class WindowStates {
     this.windowStates = null;
   }
 
+  /**
+   * Returns all eligible normal desktop windows currently managed by GNOME Shell.
+   *
+   * @returns {Meta.Window[]} Eligible live windows.
+   */
   _getWindows() {
     return global.display
       .get_tab_list(Meta.TabList.NORMAL_ALL, null)
       .filter((w) => isEligibleWindow(w));
   }
 
+  /**
+   * Returns eligible live windows paired with their `stable_sequence` and sorted ascending.
+   *
+   * @param {Meta.Window[]} [windows=this._getWindows()] - Windows to sort.
+   * @returns {Array<{window: Meta.Window, seq: number}>} Sorted window entries.
+   */
+  _getSortedWindows(windows = this._getWindows()) {
+    return windows
+      .map((window) => ({
+        window,
+        seq: window.get_stable_sequence?.() ?? 0,
+      }))
+      .sort((a, b) => a.seq - b.seq);
+  }
+
+  /**
+   * Restores a single live window if its saved layout slot exists and differs from current state.
+   *
+   * @param {Record<string, Window>} savedLayout - Persisted layout for the current display size.
+   * @param {string} wmClass - Normalized `WM_CLASS` identifier.
+   * @param {number} instanceNumber - 1-based instance index for this application.
+   * @param {Meta.Window} window - Live window to restore.
+   * @returns {void}
+   */
+  _restoreWindowSlot(savedLayout, wmClass, instanceNumber, window) {
+    const persistentKey = `${wmClass}:${instanceNumber}`;
+    const rawSaved = Object.hasOwn(savedLayout, persistentKey)
+      ? savedLayout[persistentKey]
+      : null;
+
+    if (
+      rawSaved &&
+      Window.isValidSavedEntry(rawSaved) &&
+      !Window.isStateEqual(rawSaved, window)
+    ) {
+      Logger.debug(`Restoring instance ${instanceNumber} of '${wmClass}'`);
+      const savedState =
+        rawSaved instanceof Window ? rawSaved : new Window(rawSaved);
+      savedState.restore(window);
+    }
+  }
+
+  /**
+   * Builds the virtual display resolution key (`"<width>x<height>"`) for the active desktop.
+   *
+   * @returns {string} Current display size key.
+   */
   getWindowSizeKey() {
     const size = global.display.get_size();
     return `${size[0]}x${size[1]}`;
   }
 
+  /**
+   * Snapshots all eligible open windows for the active display size, enforces LRU storage
+   * bounds, and schedules an asynchronous write if any state changed.
+   *
+   * @returns {void}
+   */
   saveWindowPositions() {
     if (this._destroyed || !this._loaded || !this.windowStates) return;
 
@@ -114,16 +214,13 @@ export class WindowStates {
       : Object.create(null);
     const appCounts = new Map();
 
-    // Get windows and SORT them by stable_sequence
-    // Pre-cache sequence numbers to avoid repeated GObject introspection calls during sorting
-    const windows = this._getWindows()
-      .map((w) => ({ window: w, seq: w.get_stable_sequence?.() ?? 0 }))
-      .sort((a, b) => a.seq - b.seq);
+    // Sort windows by stable_sequence so multi-window apps map deterministically
+    const windows = this._getSortedWindows();
 
     let hasChanged = false;
 
     for (const { window } of windows) {
-      const wmClass = window.get_wm_class() || 'unknown';
+      const wmClass = getWindowClass(window);
       const count = (appCounts.get(wmClass) ?? 0) + 1;
       appCounts.set(wmClass, count);
 
@@ -134,12 +231,28 @@ export class WindowStates {
 
       if (!existing || !Window.isStateEqual(existing, window)) {
         hasChanged = true;
+        delete currentLayout[persistentKey];
         currentLayout[persistentKey] = new Window(window);
 
         Logger.debug(
           `Saved ${persistentKey} at ${currentLayout[persistentKey]._rect.x},${currentLayout[persistentKey]._rect.y}`
         );
+      } else {
+        // Refresh LRU recency so active windows are retained over closed ones
+        delete currentLayout[persistentKey];
+        currentLayout[persistentKey] = existing;
       }
+    }
+
+    if (pruneToLimit(currentLayout, MAX_ENTRIES_PER_RESOLUTION)) {
+      hasChanged = true;
+    }
+
+    // Refresh resolution LRU order and enforce maximum stored display layouts
+    delete this.windowStates[displaySizeKey];
+    this.windowStates[displaySizeKey] = currentLayout;
+    if (pruneToLimit(this.windowStates, MAX_STORED_RESOLUTIONS)) {
+      hasChanged = true;
     }
 
     if (!hasChanged) {
@@ -147,10 +260,14 @@ export class WindowStates {
       return;
     }
 
-    this.windowStates[displaySizeKey] = currentLayout;
     this.saveToFile();
   }
 
+  /**
+   * Restores all eligible open windows against the saved layout for the active display size.
+   *
+   * @returns {void}
+   */
   restoreWindowPositions() {
     if (this._destroyed || !this._loaded || !this.windowStates) return;
 
@@ -161,53 +278,41 @@ export class WindowStates {
       : null;
 
     if (!savedLayout) {
-      Logger.error(`No saved layout found for resolution ${displaySizeKey}`);
+      Logger.debug(`No saved layout found for resolution ${displaySizeKey}`);
       return;
     }
 
-    // Get all active windows once to avoid repeated filtering
-    const allWindows = this._getWindows();
-
     // Group windows by class with pre-cached sequence numbers
     const windowsByClass = new Map();
-    for (const window of allWindows) {
-      const wmClass = window.get_wm_class() || 'unknown';
+    for (const entry of this._getSortedWindows()) {
+      const wmClass = getWindowClass(entry.window);
       let group = windowsByClass.get(wmClass);
       if (!group) {
         group = [];
         windowsByClass.set(wmClass, group);
       }
-      group.push({
-        window,
-        seq: window.get_stable_sequence?.() ?? 0,
-      });
+      group.push(entry);
     }
 
-    // Iterate directly through grouped windows to avoid secondary search loops and indexOf lookups
+    // Restore each application's windows in stable_sequence order
     for (const [wmClass, sameAppWindows] of windowsByClass) {
-      sameAppWindows.sort((a, b) => a.seq - b.seq);
       for (let i = 0; i < sameAppWindows.length; i++) {
-        const { window } = sameAppWindows[i];
-        const persistentKey = `${wmClass}:${i + 1}`;
-        const rawSaved = Object.hasOwn(savedLayout, persistentKey)
-          ? savedLayout[persistentKey]
-          : null;
-
-        // Match against saved layout; avoid allocating Window instance if state is already equal
-        if (
-          rawSaved &&
-          Window.isValidSavedEntry(rawSaved) &&
-          !Window.isStateEqual(rawSaved, window)
-        ) {
-          Logger.debug(`Restoring instance ${i + 1} of '${wmClass}'`);
-          const savedState =
-            rawSaved instanceof Window ? rawSaved : new Window(rawSaved);
-          savedState.restore(window);
-        }
+        this._restoreWindowSlot(
+          savedLayout,
+          wmClass,
+          i + 1,
+          sameAppWindows[i].window
+        );
       }
     }
   }
 
+  /**
+   * Restores only the specified newly created window without disturbing other open windows.
+   *
+   * @param {Meta.Window} targetWindow - Eligible window to restore.
+   * @returns {void}
+   */
   restoreSingleWindow(targetWindow) {
     if (this._destroyed || !this._loaded || !this.windowStates) return;
     if (!isEligibleWindow(targetWindow)) return;
@@ -222,34 +327,25 @@ export class WindowStates {
       return;
     }
 
-    const wmClass = targetWindow.get_wm_class() || 'unknown';
-    const sameAppWindows = this._getWindows()
-      .filter((w) => (w.get_wm_class() || 'unknown') === wmClass)
-      .map((w) => ({ window: w, seq: w.get_stable_sequence?.() ?? 0 }))
-      .sort((a, b) => a.seq - b.seq);
+    const wmClass = getWindowClass(targetWindow);
+    const sameAppWindows = this._getSortedWindows(
+      this._getWindows().filter((w) => getWindowClass(w) === wmClass)
+    );
 
     const idx = sameAppWindows.findIndex(
       (item) => item.window === targetWindow
     );
     if (idx === -1) return;
 
-    const persistentKey = `${wmClass}:${idx + 1}`;
-    const rawSaved = Object.hasOwn(savedLayout, persistentKey)
-      ? savedLayout[persistentKey]
-      : null;
-
-    if (
-      rawSaved &&
-      Window.isValidSavedEntry(rawSaved) &&
-      !Window.isStateEqual(rawSaved, targetWindow)
-    ) {
-      Logger.debug(`Restoring instance ${idx + 1} of '${wmClass}'`);
-      const savedState =
-        rawSaved instanceof Window ? rawSaved : new Window(rawSaved);
-      savedState.restore(targetWindow);
-    }
+    this._restoreWindowSlot(savedLayout, wmClass, idx + 1, targetWindow);
   }
 
+  /**
+   * Serializes `this.windowStates` to disk asynchronously with private (`0600`) permissions,
+   * coalescing concurrent write requests.
+   *
+   * @returns {void}
+   */
   saveToFile() {
     if (
       this._destroyed ||
@@ -305,6 +401,12 @@ export class WindowStates {
     Logger.timeEnd('saveToFile');
   }
 
+  /**
+   * Queries file type and byte size asynchronously without following symlinks.
+   *
+   * @param {Gio.Cancellable} cancellable - Active cancellation handle.
+   * @returns {Promise<Gio.FileInfo>} Queried file metadata.
+   */
   _queryFileInfoAsync(cancellable) {
     return new Promise((resolve, reject) => {
       this._file.query_info_async(
@@ -323,6 +425,12 @@ export class WindowStates {
     });
   }
 
+  /**
+   * Loads the raw byte contents of the persisted state file asynchronously.
+   *
+   * @param {Gio.Cancellable} cancellable - Active cancellation handle.
+   * @returns {Promise<Uint8Array>} File contents bytes.
+   */
   _loadContentsAsync(cancellable) {
     return new Promise((resolve, reject) => {
       this._file.load_contents_async(cancellable, (file, res) => {
@@ -336,6 +444,12 @@ export class WindowStates {
     });
   }
 
+  /**
+   * Asynchronously loads and validates persisted window layouts from
+   * `$XDG_CONFIG_HOME/gnome-window-state-manager.json` (regular files <= 1 MiB only).
+   *
+   * @returns {Promise<Record<string, Record<string, Window>> | null>} Validated layout map.
+   */
   async loadFromFile() {
     Logger.time('loadFromFile');
     const cancellable = this._cancellable;
@@ -387,7 +501,7 @@ export class WindowStates {
         return this.windowStates;
       }
 
-      const decoder = new TextDecoder('utf-8'); // eslint-disable-line
+      const decoder = new TextDecoder('utf-8');
       const parsedContents = JSON.parse(decoder.decode(contents));
       this.windowStates = WindowStates.sanitizeState(parsedContents);
       this._loaded = true;
@@ -405,7 +519,6 @@ export class WindowStates {
         Logger.debug(`State file not found, starting with empty state.`);
       } else {
         Logger.error(`Failed to load state from disk: ${e.message}`);
-        //TODO look for a backup file before falling back to an empty state.
       }
 
       this.windowStates = Object.create(null);

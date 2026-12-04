@@ -9,7 +9,7 @@ GNOME Window State Manager for GNOME Shell. This extension restores window posit
 
 Window State Manager is a GNOME Shell extension to monitor window states (position on monitor, location, size, etc.) and restore them automatically to their previous positions when a change in layout occurs. It was created to solve an issue with GNOME on wayland where some programs won't remember their positions when device is docked and undocked.
 
-This implementation introduces significant enhancements,optimizations and bugfixes to the original implementation by [Kishor Viswanathan](https://github.com/kishorviswanathan/window-state-manager).
+This implementation introduces significant enhancements, optimizations and bugfixes to the original implementation by [Kishor Viswanathan](https://github.com/kishorviswanathan/window-state-manager).
 
 [<img src="assets/video.webp" width="100%">](https://www.kyleabaker.com/goodies/linux/gnome-window-state-manager-for-gnome-shell/)
 
@@ -25,22 +25,22 @@ curl -s https://api.github.com/repos/kyleabaker/gnome-window-state-manager/relea
 && rm extension.zip
 ```
 
-> **Note:** After running this, you must **restart GNOME Shell** (Alt+F2, type `r`, Enter) or log out/in for the extension to appear in your list. Then, enable it via the "Extensions" app.
+> **Note:** After running this, you must restart your GNOME session for the extension to appear in your list (on Wayland — the default for GNOME 49–51 — log out and log back in; on legacy Xorg sessions, press `Alt+F2`, type `r`, and press `Enter`). Then, enable it via the "Extensions" app.
 
 ### Contributions
 
 Got ideas, suggestions, or found a bug?  
-[Open an issue on GitHub](https://github.com/kyleabaker/night-light-slider/issues) or submit a **pull request**.
+[Open an issue on GitHub](https://github.com/kyleabaker/gnome-window-state-manager/issues) or submit a **pull request**.
 
 ### Build from Source
 
-To build and install this extension from source, ensure you have the standard build utilities and GNOME development tools installed.
+To build and install this extension from source, ensure you have the standard build utilities and GNOME development tools installed (including `gnome-extensions` from `gnome-shell`).
 
 #### 1. Install Build Tools
 
-- **Ubuntu/Debian:** `sudo apt install build-essential libglib2.0-bin zip jq npm`
-- **Fedora:** `sudo dnf install make gcc glib2 zip jq npm`
-- **Arch:** `sudo pacman -S base-devel glib2 zip jq npm`
+- **Ubuntu/Debian:** `sudo apt install build-essential libglib2.0-bin gnome-shell zip jq npm`
+- **Fedora:** `sudo dnf install make gcc glib2 gnome-shell zip jq npm`
+- **Arch:** `sudo pacman -S base-devel glib2 gnome-shell zip jq npm`
 
 #### 2. Compilation & Installation
 
@@ -100,6 +100,16 @@ git push origin main --tags
    - Create a new GitHub Release with the `.zip` file attached as a downloadable asset.
 
 4. **Verify:** After about 60 seconds, check your **Releases** tab on GitHub to see the new version and its compiled extension package.
+
+## Data Storage & Reset
+
+Window geometry, state flags (maximized, minimized, fullscreen, always-on-top, sticky), and workspace assignments are persisted locally in `~/.config/gnome-window-state-manager.json` with private (`0600`) file permissions. Window titles are not stored. Layouts are keyed by virtual display resolution (`<width>x<height>`, up to 16 most recently used resolutions) and matched per application using `WM_CLASS` ordered by `stable_sequence` (up to 200 entries per resolution).
+
+To clear saved layouts and start fresh:
+
+```bash
+rm -f ~/.config/gnome-window-state-manager.json
+```
 
 ## Troubleshooting
 

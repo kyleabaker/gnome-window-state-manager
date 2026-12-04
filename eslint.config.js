@@ -4,6 +4,7 @@ import prettierPlugin from 'eslint-plugin-prettier';
 import prettierConfig from 'eslint-config-prettier';
 
 export default defineConfig([
+  { ignores: ['dist/**'] },
   {
     files: ['**/*.js'],
     languageOptions: {
@@ -13,6 +14,7 @@ export default defineConfig([
         _: 'readonly',
         console: 'readonly',
         global: 'readonly',
+        TextDecoder: 'readonly',
       },
     },
     plugins: {

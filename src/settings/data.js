@@ -20,13 +20,13 @@
  * along with gnome-shell extension gnome-window-state-manager.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 /**
- * Create the settings data object for the extension preferences window
+ * Creates typed getter/setter accessors backed by a `Gio.Settings` instance
+ * for reading and writing extension configuration keys.
  *
- * @param {*} settings
- * @returns settings data object
+ * @param {import('gi://Gio').default.Settings} settings - Extension GSettings object.
+ * @returns {Record<string, {get: () => number | boolean, set: (value: number | boolean) => void}>}
+ *   Map of setting identifiers to getter/setter pairs.
  */
 export function createSettingsData(settings) {
   const integerKeys = [

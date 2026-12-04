@@ -20,203 +20,127 @@
  * along with gnome-shell extension gnome-window-state-manager.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 import Adw from 'gi://Adw';
+import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-import { createSettingsData } from './src/settings/data.js';
+const DEFAULT_WINDOW_WIDTH = 750;
+const DEFAULT_WINDOW_HEIGHT = 580;
+
+const ENABLE_LOGGING_KEY = 'enable-logging';
+
+/** @type {Array<{key: string, title: string, subtitle: string, lower: number, upper: number, step: number}>} */
+const TIMING_ROWS = [
+  {
+    key: 'delay-window-created-refresh',
+    title: 'Window Created Refresh Delay (ms)',
+    subtitle: 'Delay after window creation before restoring saved geometry.',
+    lower: 0,
+    upper: 1000,
+    step: 10,
+  },
+  {
+    key: 'delay-window-resize-signals',
+    title: 'Window Resize Signals Delay (ms)',
+    subtitle: 'Delay after window readiness before attaching state listeners.',
+    lower: 0,
+    upper: 1000,
+    step: 10,
+  },
+  {
+    key: 'delay-save-to-file',
+    title: 'Save to File Delay (ms)',
+    subtitle: 'Debounce delay before writing updated window states to disk.',
+    lower: 100,
+    upper: 600000,
+    step: 250,
+  },
+];
 
 /**
- * Preferences window
+ * Preferences window implementation for GNOME Window State Manager.
  *
- * @name Prefs
- * @description Preferences window implementation for GNOME Window State Manager
+ * Uses declarative Libadwaita rows bound directly to `Gio.Settings` without
+ * retaining widget references on the `ExtensionPreferences` instance or walking
+ * private header-bar internals.
  */
 export default class Prefs extends ExtensionPreferences {
   /**
-   * Fill preferences window
+   * Populates the preferences window with timing, logging, and reset controls.
    *
-   * @param {Gtk.Window} window
+   * @param {Adw.PreferencesWindow} window - Preferences window provided by GNOME Shell.
+   * @returns {void}
    */
   fillPreferencesWindow(window) {
     const settings = this.getSettings();
-    const settingsData = createSettingsData(settings);
+    window.set_default_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
 
-    const width = 750;
-    const height = 580;
-    window.set_default_size(width, height);
-
-    const page = Adw.PreferencesPage.new();
-    page.set_title('GNOME Window State Manager');
-
-    // Settings group 1: Window Created Refresh Delay, Window Resize Signals Delay
-    const group1 = Adw.PreferencesGroup.new();
-    this.delayWindowCreatedRefreshSlider = this.addSlider(
-      group1,
-      'Window Created Refresh Delay',
-      settingsData.DELAY_WINDOW_CREATED_REFRESH,
-      0,
-      1000,
-      10,
-      0
-    );
-    this.windowResizeSignalsDelaySlider = this.addSlider(
-      group1,
-      'Window Resize Signals Delay',
-      settingsData.DELAY_WINDOW_RESIZE_SIGNALS,
-      0,
-      1000,
-      10,
-      0
-    );
-    this.saveToFileDelaySlider = this.addSlider(
-      group1,
-      'Save to File Delay',
-      settingsData.DELAY_SAVE_TO_FILE,
-      100,
-      600000,
-      250,
-      0
-    );
-    page.add(group1);
-
-    // Settings group 2: Enable Logging
-    const group2 = Adw.PreferencesGroup.new();
-    this.enableLoggingSwitch = this.addBooleanSwitch(
-      group2,
-      'Enable Logging',
-      settingsData.ENABLE_LOGGING
-    );
-    page.add(group2);
-
-    // Reset button
-    this.addResetButton(window, settings, settingsData);
-
-    window.add(page);
-  }
-
-  /**
-   * Add reset button
-   *
-   * @param {Gtk.Window} window
-   * @param {Gio.Settings} settings
-   * @param {Object} settingsData
-   */
-  addResetButton(window, settings, settingsData) {
-    const button = new Gtk.Button({ vexpand: true, valign: Gtk.Align.END });
-    button.set_icon_name('edit-clear');
-
-    button.connect('clicked', () => {
-      settings.reset('delay-window-created-refresh');
-      settings.reset('delay-window-resize-signals');
-      settings.reset('delay-save-to-file');
-      settings.reset('enable-logging');
-
-      this.delayWindowCreatedRefreshSlider.set_value(
-        settingsData.DELAY_WINDOW_CREATED_REFRESH.get()
-      );
-      this.windowResizeSignalsDelaySlider.set_value(
-        settingsData.DELAY_WINDOW_RESIZE_SIGNALS.get()
-      );
-      this.saveToFileDelaySlider.set_value(
-        settingsData.DELAY_SAVE_TO_FILE.get()
-      );
-      this.enableLoggingSwitch.set_active(settingsData.ENABLE_LOGGING.get());
+    const page = new Adw.PreferencesPage({
+      title: 'GNOME Window State Manager',
     });
 
-    const header = this.findWidgetByType(window.get_content(), Adw.HeaderBar);
-    if (header) header.pack_start(button);
+    const timingGroup = new Adw.PreferencesGroup({
+      title: 'Timing & Debounce',
+    });
 
-    return button;
-  }
-
-  /**
-   * Add slider
-   *
-   * @param {Adw.PreferencesGroup} group
-   * @param {string} labelText
-   * @param {Object} settingsData
-   * @param {number} lower
-   * @param {number} upper
-   * @param {number} decimalDigits
-   */
-  addSlider(group, labelText, settingsData, lower, upper, step, decimalDigits) {
-    const scale = new Gtk.Scale({
-      adjustment: new Gtk.Adjustment({
-        lower: lower,
-        upper: upper,
+    for (const { key, title, subtitle, lower, upper, step } of TIMING_ROWS) {
+      const adjustment = new Gtk.Adjustment({
+        lower,
+        upper,
         step_increment: step,
-        page_increment: step,
-      }),
-      digits: decimalDigits,
-      value_pos: Gtk.PositionType.RIGHT,
-      hexpand: true,
-      halign: Gtk.Align.END,
-    });
-    scale.set_draw_value(true);
-    scale.set_value(settingsData.get());
-    scale.set_size_request(400, 15);
-
-    scale.connect('value-changed', (sw) => {
-      const newval = sw.get_value();
-      const rounded = Math.round(newval / step) * step;
-      if (rounded != settingsData.get()) {
-        settingsData.set(rounded);
-        scale.set_value(rounded);
-      }
-    });
-
-    const row = Adw.ActionRow.new();
-    row.set_title(labelText);
-    row.add_suffix(scale);
-    group.add(row);
-
-    return scale;
-  }
-
-  /**
-   * Add boolean switch
-   *
-   * @param {Adw.PreferencesGroup} group
-   * @param {string} labelText
-   * @param {Object} settingsData
-   */
-  addBooleanSwitch(group, labelText, settingsData) {
-    const gtkSwitch = new Gtk.Switch({ hexpand: true, halign: Gtk.Align.END });
-    gtkSwitch.set_active(settingsData.get());
-    gtkSwitch.set_valign(Gtk.Align.CENTER);
-
-    gtkSwitch.connect('state-set', (sw) => {
-      const newval = sw.get_active();
-      if (newval != settingsData.get()) {
-        settingsData.set(newval);
-      }
-    });
-
-    const row = Adw.ActionRow.new();
-    row.set_title(labelText);
-    row.add_suffix(gtkSwitch);
-    group.add(row);
-
-    return gtkSwitch;
-  }
-
-  /**
-   * Find widget by type
-   *
-   * @param {object} parent
-   * @param {object} type
-   */
-  findWidgetByType(parent, type) {
-    for (const child of [...parent]) {
-      if (child instanceof type) return child;
-
-      const match = this.findWidgetByType(child, type);
-      if (match) return match;
+        page_increment: step * 5,
+      });
+      const row = new Adw.SpinRow({
+        title,
+        subtitle,
+        adjustment,
+        numeric: true,
+        digits: 0,
+      });
+      settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT);
+      timingGroup.add(row);
     }
-    return null;
+
+    const diagnosticsGroup = new Adw.PreferencesGroup({
+      title: 'Diagnostics',
+    });
+
+    const loggingRow = new Adw.SwitchRow({
+      title: 'Enable Logging',
+      subtitle: 'Write verbose debug logs to the GNOME Shell journal.',
+    });
+    settings.bind(
+      ENABLE_LOGGING_KEY,
+      loggingRow,
+      'active',
+      Gio.SettingsBindFlags.DEFAULT
+    );
+    diagnosticsGroup.add(loggingRow);
+
+    const resetButton = new Gtk.Button({
+      label: 'Reset to Defaults',
+      valign: Gtk.Align.CENTER,
+    });
+    resetButton.add_css_class('destructive-action');
+    resetButton.connect('clicked', () => {
+      for (const { key } of TIMING_ROWS) {
+        settings.reset(key);
+      }
+      settings.reset(ENABLE_LOGGING_KEY);
+    });
+
+    const resetRow = new Adw.ActionRow({
+      title: 'Restore Default Configuration',
+      subtitle: 'Reset all timing and logging preferences to their defaults.',
+    });
+    resetRow.add_suffix(resetButton);
+    resetRow.set_activatable_widget(resetButton);
+    diagnosticsGroup.add(resetRow);
+
+    page.add(timingGroup);
+    page.add(diagnosticsGroup);
+    window.add(page);
   }
 }

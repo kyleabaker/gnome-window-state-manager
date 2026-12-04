@@ -5,10 +5,11 @@
   "main": "extension.js",
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "gjs -m tools/qa-fuzz-window-state.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "format": "prettier --write '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'"
+    "format": "prettier --write '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'",
+    "format:check": "prettier --check '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'"
   },
   "repository": {
     "type": "git",
