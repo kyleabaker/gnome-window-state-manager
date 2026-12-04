@@ -11,8 +11,7 @@
  * gnome-shell extension GNOME Window State Manager is free software: you can
  * redistribute it and/or modify it under the terms of the GNU
  * General Public License as published by the Free Software
- * Foundation, either version 3 of the License, or (at your option)
- * any later version.
+ * Foundation, version 2 of the License.
  *
  * gnome-shell extension GNOME Window State Manager is distributed in the hope that it
  * will be useful, but WITHOUT ANY WARRANTY; without even the
@@ -40,7 +39,8 @@ const LOG_LEVEL_EVERYTHING = Logger.LOG_LEVELS.EVERYTHING;
 
 export default class WindowStateManager extends Extension {
   enable() {
-    this.settingsData = createSettingsData(this.getSettings());
+    this._settings = this.getSettings();
+    this.settingsData = createSettingsData(this._settings);
     this.delayWindowCreatedRefresh =
       this.settingsData.DELAY_WINDOW_CREATED_REFRESH.get();
     this.delayWindowResizeSignals =
@@ -54,7 +54,8 @@ export default class WindowStateManager extends Extension {
     Logger.init(EXTENSION_LOG_NAME, LOG_LEVEL);
     Logger.info('Extension enabled.');
 
-    this.windowStates = new WindowStates();
+    const windowStates = new WindowStates();
+    this.windowStates = windowStates;
     this._windowSignals = new Map();
     this._creationTimeouts = new Set();
     this._creationSignalIds = new Map();
@@ -76,8 +77,16 @@ export default class WindowStateManager extends Extension {
       this._monitorWindow(w);
     });
 
-    // Initial restore for windows already open
-    this._scheduleRefresh('Initial Load');
+    // Load persisted state asynchronously before running initial restore
+    windowStates
+      .loadFromFile()
+      .then(() => {
+        if (this.windowStates !== windowStates) return;
+        this._scheduleRefresh('Initial Load');
+      })
+      .catch((e) => {
+        Logger.error(`Unexpected error loading saved state: ${e.message}`);
+      });
   }
 
   disable() {
@@ -86,11 +95,27 @@ export default class WindowStateManager extends Extension {
     this._clearTimeouts();
     this._clearCreationSignals();
 
+    this.windowStates?.destroy();
     this.windowStates = null;
+    this._settings = null;
+    this.settingsData = null;
+    this._signals = null;
     this._windowSignals = null;
     this._creationTimeouts = null;
     this._creationSignalIds = null;
+    this.lastRefreshedSize = null;
+    this.delayWindowCreatedRefresh = null;
+    this.delayWindowResizeSignals = null;
+    this.delaySaveToFile = null;
+    this._onWindowCreated = null;
+    this._onGrabOpEnd = null;
+    this._onWindowDestroy = null;
+    this._onWindowStateChange = null;
+    this._onWorkspaceChanged = null;
+    this._onSaveTimeout = null;
+    this._onRefreshTimeout = null;
     Logger.info('Extension disabled.');
+    Logger.destroy();
   }
 
   _connectSignals() {
@@ -166,7 +191,7 @@ export default class WindowStateManager extends Extension {
       for (const signalId of this._signals) {
         global.display.disconnect(signalId);
       }
-      this._signals = [];
+      this._signals = null;
     }
   }
 
@@ -285,7 +310,9 @@ export default class WindowStateManager extends Extension {
 
   _handleSaveTimeout() {
     this._savePending = null;
-    this.windowStates.saveWindowPositions();
+    if (this.windowStates) {
+      this.windowStates.saveWindowPositions();
+    }
     return GLib.SOURCE_REMOVE;
   }
 

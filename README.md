@@ -3,7 +3,7 @@
 [![Build and Release Extension](https://github.com/kyleabaker/gnome-window-state-manager/actions/workflows/release.yaml/badge.svg)](https://github.com/kyleabaker/gnome-window-state-manager/actions)
 ![CI Status](https://github.com/kyleabaker/gnome-window-state-manager/actions/workflows/ci.yaml/badge.svg)
 [![Latest Release](https://img.shields.io/github/v/release/kyleabaker/gnome-window-state-manager)](https://github.com/kyleabaker/gnome-window-state-manager/releases)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+[![License: GPL v2](https://img.shields.io/badge/License-GPL_v2-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
 
 GNOME Window State Manager for GNOME Shell. This extension restores window positions for single and multi-screen configurations.
 
@@ -110,4 +110,4 @@ In case of update error please restart GNOME Shell via:
 
 ## License
 
-This extension is distributed under the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+This extension is distributed under the GNU General Public License, version 2 (GPL-2.0-only), as published by the Free Software Foundation. See the [LICENSE](LICENSE) file for details.

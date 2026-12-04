@@ -11,8 +11,7 @@
  * gnome-shell extension GNOME Window State Manager is free software: you can
  * redistribute it and/or modify it under the terms of the GNU
  * General Public License as published by the Free Software
- * Foundation, either version 3 of the License, or (at your option)
- * any later version.
+ * Foundation, version 2 of the License.
  *
  * gnome-shell extension GNOME Window State Manager is distributed in the hope that it
  * will be useful, but WITHOUT ANY WARRANTY; without even the
@@ -29,10 +28,37 @@ import Meta from 'gi://Meta';
 
 import { Logger } from './logger.js';
 
+const INT32_MIN = -2147483648;
+const INT32_MAX = 2147483647;
+
+function isInt32(value) {
+  return Number.isInteger(value) && value >= INT32_MIN && value <= INT32_MAX;
+}
+
 export class Window {
+  static isValidSavedEntry(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return false;
+    }
+
+    const rect = entry._rect;
+    if (!rect || typeof rect !== 'object' || Array.isArray(rect)) {
+      return false;
+    }
+
+    return (
+      isInt32(rect.x) &&
+      isInt32(rect.y) &&
+      isInt32(rect.width) &&
+      isInt32(rect.height) &&
+      rect.width > 0 &&
+      rect.height > 0
+    );
+  }
+
   constructor(windowData) {
     // If we passed a MetaWindow object
-    if (windowData.get_frame_rect) {
+    if (windowData && typeof windowData.get_frame_rect === 'function') {
       const rect = windowData.get_frame_rect();
 
       this._above = windowData.is_above();
@@ -51,19 +77,54 @@ export class Window {
         typeof windowData.get_stable_sequence === 'function'
           ? windowData.get_stable_sequence()
           : null;
-      this._title = windowData.get_title();
       this._wm_class =
         typeof windowData.get_wm_class === 'function'
-          ? windowData.get_wm_class()
+          ? windowData.get_wm_class() || 'unknown'
           : windowData.wm_class || 'unknown';
-      this._workspace = windowData.get_workspace?.()?.index?.() ?? 0;
+      const workspaceIndex = windowData.get_workspace?.()?.index?.();
+      this._workspace =
+        Number.isInteger(workspaceIndex) && workspaceIndex >= 0
+          ? workspaceIndex
+          : 0;
     } else {
-      // If we passed a plain object (loaded from JSON)
-      Object.assign(this, windowData);
+      // Explicitly whitelist primitive fields to prevent prototype/method shadowing
+      const hasValidRect = Window.isValidSavedEntry(windowData);
+      const maxMask =
+        Meta.MaximizeFlags.HORIZONTAL | Meta.MaximizeFlags.VERTICAL;
+
+      this._above = Boolean(windowData?._above);
+      this._fullscreen = Boolean(windowData?._fullscreen);
+      this._maximized = Number.isInteger(windowData?._maximized)
+        ? windowData._maximized & maxMask
+        : 0;
+      this._minimized = Boolean(windowData?._minimized);
+      this._on_all_workspaces = Boolean(windowData?._on_all_workspaces);
+      this._rect = hasValidRect
+        ? {
+            x: windowData._rect.x,
+            y: windowData._rect.y,
+            width: windowData._rect.width,
+            height: windowData._rect.height,
+          }
+        : null;
+      this._stable_sequence = Number.isInteger(windowData?._stable_sequence)
+        ? windowData._stable_sequence
+        : null;
+      this._wm_class =
+        typeof windowData?._wm_class === 'string' &&
+        windowData._wm_class.length > 0
+          ? windowData._wm_class
+          : 'unknown';
+      this._workspace =
+        Number.isInteger(windowData?._workspace) && windowData._workspace >= 0
+          ? windowData._workspace
+          : 0;
     }
   }
 
   static isStateEqual(savedState, metaWindow) {
+    if (!Window.isValidSavedEntry(savedState)) return false;
+
     const rect = metaWindow.get_frame_rect();
     if (
       savedState._rect.x !== rect.x ||
@@ -114,7 +175,7 @@ export class Window {
     // Workspace check must come before movement/resize
     this._configureWorkspace(currentWindow, this._workspace);
 
-    if (!this._equalRect(currentWindow)) {
+    if (this._rect && !this._equalRect(currentWindow)) {
       if (Window.getMaximizedFlags(currentWindow)) currentWindow.unmaximize();
 
       this._moveResizeFrame(currentWindow);
@@ -138,6 +199,7 @@ export class Window {
   }
 
   _equalRect(window) {
+    if (!this._rect) return true;
     const r = window.get_frame_rect();
     return (
       this._rect.x === r.x &&
@@ -148,6 +210,8 @@ export class Window {
   }
 
   _moveResizeFrame(window) {
+    if (!Window.isValidSavedEntry(this)) return;
+
     Logger.debug(`Resizing window: ${this._rect.x},${this._rect.y}`);
 
     // Call move_frame first to prime the window position. This fixes issue
@@ -213,6 +277,8 @@ export class Window {
 
     const currentWorkspace = window.get_workspace();
     if (
+      Number.isInteger(workspaceIndex) &&
+      workspaceIndex >= 0 &&
       workspaceIndex < wsCount &&
       (!currentWorkspace || workspaceIndex !== currentWorkspace.index())
     ) {
