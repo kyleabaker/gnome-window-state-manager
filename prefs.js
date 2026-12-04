@@ -9,8 +9,7 @@
  * gnome-shell extension gnome-window-state-manager is free software: you can
  * redistribute it and/or modify it under the terms of the GNU
  * General Public License as published by the Free Software
- * Foundation, either version 3 of the License, or (at your option)
- * any later version.
+ * Foundation, version 2 of the License.
  *
  * gnome-shell extension gnome-window-state-manager is distributed in the hope that it
  * will be useful, but WITHOUT ANY WARRANTY; without even the
@@ -43,7 +42,8 @@ export default class Prefs extends ExtensionPreferences {
    * @param {Gtk.Window} window
    */
   fillPreferencesWindow(window) {
-    const settingsData = createSettingsData(this.getSettings());
+    const settings = this.getSettings();
+    const settingsData = createSettingsData(settings);
 
     const width = 750;
     const height = 580;
@@ -93,7 +93,7 @@ export default class Prefs extends ExtensionPreferences {
     page.add(group2);
 
     // Reset button
-    this.addResetButton(window, settingsData);
+    this.addResetButton(window, settings, settingsData);
 
     window.add(page);
   }
@@ -102,17 +102,18 @@ export default class Prefs extends ExtensionPreferences {
    * Add reset button
    *
    * @param {Gtk.Window} window
+   * @param {Gio.Settings} settings
    * @param {Object} settingsData
    */
-  addResetButton(window, settingsData) {
+  addResetButton(window, settings, settingsData) {
     const button = new Gtk.Button({ vexpand: true, valign: Gtk.Align.END });
     button.set_icon_name('edit-clear');
 
     button.connect('clicked', () => {
-      settingsData.DELAY_WINDOW_CREATED_REFRESH.set(0);
-      settingsData.DELAY_WINDOW_RESIZE_SIGNALS.set(200);
-      settingsData.DELAY_SAVE_TO_FILE.set(5000);
-      settingsData.ENABLE_LOGGING.set(false);
+      settings.reset('delay-window-created-refresh');
+      settings.reset('delay-window-resize-signals');
+      settings.reset('delay-save-to-file');
+      settings.reset('enable-logging');
 
       this.delayWindowCreatedRefreshSlider.set_value(
         settingsData.DELAY_WINDOW_CREATED_REFRESH.get()
@@ -123,7 +124,7 @@ export default class Prefs extends ExtensionPreferences {
       this.saveToFileDelaySlider.set_value(
         settingsData.DELAY_SAVE_TO_FILE.get()
       );
-      this.enableLoggingSwitch.set_value(settingsData.ENABLE_LOGGING.get());
+      this.enableLoggingSwitch.set_active(settingsData.ENABLE_LOGGING.get());
     });
 
     const header = this.findWidgetByType(window.get_content(), Adw.HeaderBar);

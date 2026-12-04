@@ -11,8 +11,7 @@
  * gnome-shell extension GNOME Window State Manager is free software: you can
  * redistribute it and/or modify it under the terms of the GNU
  * General Public License as published by the Free Software
- * Foundation, either version 3 of the License, or (at your option)
- * any later version.
+ * Foundation, version 2 of the License.
  *
  * gnome-shell extension GNOME Window State Manager is distributed in the hope that it
  * will be useful, but WITHOUT ANY WARRANTY; without even the
@@ -45,6 +44,11 @@ export class Logger {
   static init(logname, level) {
     this.LOG_NAME = logname;
     this.LOG_LEVEL = level;
+  }
+
+  static destroy() {
+    this.LOG_NAME = null;
+    this.LOG_LEVEL = this.LOG_LEVELS.NOTHING;
   }
 
   static time(...args) {
