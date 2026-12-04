@@ -5,21 +5,32 @@
     path="/org/gnome/shell/extensions/com/github/kyleabaker/gnome-window-state-manager/"
   >
     <key type="i" name="delay-window-created-refresh">
+      <range min="0" max="1000" />
       <default>0</default>
       <summary>Window Created Refresh Delay (ms)</summary>
-      <description />
+      <description>
+        Delay in milliseconds after window creation before restoring geometry.
+      </description>
     </key>
 
     <key type="i" name="delay-window-resize-signals">
+      <range min="0" max="1000" />
       <default>200</default>
       <summary>Window Resize Signals Delay (ms)</summary>
-      <description />
+      <description>
+        Delay in milliseconds after window readiness before attaching state
+        listeners.
+      </description>
     </key>
 
     <key type="i" name="delay-save-to-file">
+      <range min="100" max="600000" />
       <default>5000</default>
       <summary>Save to File Delay (ms)</summary>
-      <description />
+      <description>
+        Debounce delay in milliseconds before writing updated window states to
+        disk.
+      </description>
     </key>
 
     <key type="b" name="enable-logging">
