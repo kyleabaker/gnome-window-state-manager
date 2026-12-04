@@ -22,16 +22,22 @@
  * along with gnome-shell extension GNOME Window State Manager.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
+/**
+ * Static logger utility with configurable verbosity levels for GNOME Shell journal output.
+ */
 export class Logger {
-  // Name used for logging
+  /** @type {string | null | undefined} */
   static LOG_NAME;
 
-  // Current log level
+  /** @type {number | undefined} */
   static LOG_LEVEL;
 
-  // Log levels
+  /**
+   * Supported logging verbosity thresholds.
+   *
+   * @readonly
+   * @enum {number}
+   */
   static LOG_LEVELS = {
     NOTHING: 0,
     ERROR: 1,
@@ -40,42 +46,89 @@ export class Logger {
     EVERYTHING: 4,
   };
 
-  // Initlization function
+  /**
+   * Configures the logger prefix and active verbosity threshold.
+   *
+   * @param {string} logname - Display prefix included in every log entry.
+   * @param {number} level - Verbosity level from {@link Logger.LOG_LEVELS}.
+   * @returns {void}
+   */
   static init(logname, level) {
     this.LOG_NAME = logname;
     this.LOG_LEVEL = level;
   }
 
+  /**
+   * Resets static logger state on extension disable.
+   *
+   * @returns {void}
+   */
   static destroy() {
     this.LOG_NAME = null;
     this.LOG_LEVEL = this.LOG_LEVELS.NOTHING;
   }
 
+  /**
+   * Starts a console timer when debug logging is enabled.
+   *
+   * @param {...unknown} args - Timer label parts.
+   * @returns {void}
+   */
   static time(...args) {
     if (this.LOG_LEVEL > this.LOG_LEVELS.INFO)
       console.time(`[${this.LOG_NAME}] [TIME] ${args}`);
   }
 
+  /**
+   * Ends a console timer started by {@link Logger.time}.
+   *
+   * @param {...unknown} args - Timer label parts.
+   * @returns {void}
+   */
   static timeEnd(...args) {
     if (this.LOG_LEVEL > this.LOG_LEVELS.INFO)
       console.timeEnd(`[${this.LOG_NAME}] [TIME] ${args}`);
   }
 
+  /**
+   * Logs verbose diagnostic messages when debug logging is enabled.
+   *
+   * @param {...unknown} args - Values to print.
+   * @returns {void}
+   */
   static debug(...args) {
     if (this.LOG_LEVEL > this.LOG_LEVELS.INFO)
       console.log(`[${this.LOG_NAME}] [DEBUG]`, ...args);
   }
 
+  /**
+   * Logs informational lifecycle messages when verbosity is above `ERROR`.
+   *
+   * @param {...unknown} args - Values to print.
+   * @returns {void}
+   */
   static info(...args) {
     if (this.LOG_LEVEL > this.LOG_LEVELS.ERROR)
       console.log(`[${this.LOG_NAME}] [INFO]`, ...args);
   }
 
+  /**
+   * Logs error messages via `console.error` when logging is not silenced.
+   *
+   * @param {...unknown} args - Error details to print.
+   * @returns {void}
+   */
   static error(...args) {
     if (this.LOG_LEVEL > this.LOG_LEVELS.NOTHING)
-      console.log(`[${this.LOG_NAME}] [ERROR]`, ...args);
+      console.error(`[${this.LOG_NAME}] [ERROR]`, ...args);
   }
 
+  /**
+   * Logs general messages whenever logging is not silenced.
+   *
+   * @param {...unknown} args - Values to print.
+   * @returns {void}
+   */
   static log(...args) {
     if (this.LOG_LEVEL > this.LOG_LEVELS.NOTHING)
       console.log(`[${this.LOG_NAME}] [LOG]`, ...args);

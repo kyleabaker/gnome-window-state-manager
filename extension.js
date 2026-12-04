@@ -22,8 +22,6 @@
  * along with gnome-shell extension GNOME Window State Manager.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib';
 
@@ -31,12 +29,13 @@ import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { createSettingsData } from './src/settings/data.js';
+import { Debouncer } from './src/helpers/debouncer.js';
 import { Logger } from './src/helpers/logger.js';
 import { isEligibleWindow } from './src/helpers/window.js';
 import { WindowStates } from './src/helpers/windowStates.js';
 
 const EXTENSION_LOG_NAME = 'GNOME Window State Manager';
-const LOG_LEVEL_DEFAULT = Logger.LOG_LEVELS.INFO;
+const LOG_LEVEL_DEFAULT = Logger.LOG_LEVELS.ERROR;
 const LOG_LEVEL_EVERYTHING = Logger.LOG_LEVELS.EVERYTHING;
 
 const DELAY_WINDOW_CREATED_REFRESH_MIN = 0;
@@ -54,12 +53,37 @@ const DELAY_SAVE_TO_FILE_DEFAULT = 5000;
 const INITIAL_REFRESH_DELAY_MS = 2000;
 const MONITORS_CHANGED_REFRESH_DELAY_MS = 500;
 
+/**
+ * Clamps a numeric delay value into `[min, max]`, falling back when non-finite.
+ *
+ * @param {number} value - Raw setting value.
+ * @param {number} min - Minimum allowed delay in milliseconds.
+ * @param {number} max - Maximum allowed delay in milliseconds.
+ * @param {number} fallback - Default value used when `value` is not finite.
+ * @returns {number} Clamped integer delay in milliseconds.
+ */
 function clampDelay(value, min, max, fallback) {
   if (!Number.isFinite(value)) return fallback;
   return Math.min(Math.max(Math.trunc(value), min), max);
 }
 
+/**
+ * Main GNOME Shell extension lifecycle controller for GNOME Window State Manager.
+ *
+ * Tracks eligible normal desktop windows (`Meta.WindowType.NORMAL`), restores saved
+ * per-resolution geometries when windows map or monitor layouts change, and debounces
+ * asynchronous state persistence to `$XDG_CONFIG_HOME/gnome-window-state-manager.json`.
+ *
+ * Runs strictly in the `"user"` session mode; all compositor signal connections,
+ * pending GLib main-loop sources, cancellables, and `Gio.Settings` references are
+ * torn down in {@link WindowStateManager#disable}.
+ */
 export default class WindowStateManager extends Extension {
+  /**
+   * Initializes settings, logging, compositor signal listeners, and asynchronous state loading.
+   *
+   * @returns {void}
+   */
   enable() {
     this._settings = this.getSettings();
     this.settingsData = createSettingsData(this._settings);
@@ -72,6 +96,8 @@ export default class WindowStateManager extends Extension {
     this._monitoredWindows = new Set();
     this._creationTimeouts = new Set();
     this._creationActors = new Set();
+    this._refreshDebouncer = new Debouncer('refresh');
+    this._saveDebouncer = new Debouncer('save');
     this.lastRefreshedSize = this.windowStates.getWindowSizeKey();
 
     // Bind handlers to avoid repeated closure creation
@@ -79,7 +105,7 @@ export default class WindowStateManager extends Extension {
     this._onGrabOpEnd = this._scheduleSave.bind(this);
     this._onMonitorsChanged = this._handleMonitorsChanged.bind(this);
     this._onWindowDestroy = this._handleWindowDestroy.bind(this);
-    this._onWindowStateChange = this._scheduleSave.bind(this);
+    this._onWindowStateChange = this._handleWindowStateChange.bind(this);
     this._onSaveTimeout = this._handleSaveTimeout.bind(this);
     this._onRefreshTimeout = this._handleRefreshTimeout.bind(this);
 
@@ -102,6 +128,12 @@ export default class WindowStateManager extends Extension {
       });
   }
 
+  /**
+   * Disconnects all compositor and settings signals, cancels active timers and async I/O,
+   * and clears all instance references.
+   *
+   * @returns {void}
+   */
   disable() {
     this._settings?.disconnectObject(this);
     this._disconnectSignals();
@@ -116,6 +148,8 @@ export default class WindowStateManager extends Extension {
     this._monitoredWindows = null;
     this._creationTimeouts = null;
     this._creationActors = null;
+    this._refreshDebouncer = null;
+    this._saveDebouncer = null;
     this.lastRefreshedSize = null;
     this.delayWindowCreatedRefresh = null;
     this.delayWindowResizeSignals = null;
@@ -131,6 +165,11 @@ export default class WindowStateManager extends Extension {
     Logger.destroy();
   }
 
+  /**
+   * Reads and clamps all GSettings values and updates the logger verbosity level.
+   *
+   * @returns {void}
+   */
   _syncSettings() {
     if (!this.settingsData) return;
 
@@ -160,12 +199,17 @@ export default class WindowStateManager extends Extension {
     Logger.init(EXTENSION_LOG_NAME, logLevel);
   }
 
+  /**
+   * Connects display-level and monitor-layout signals managed by this extension.
+   *
+   * @returns {void}
+   */
   _connectSignals() {
     global.display.connectObject(
       // Watch for new windows being opened to restore their specific positions
       'window-created',
       this._onWindowCreated,
-      // Watch for windows being moved/resized to save state
+      // Watch for windows finishing interactive moves/resizes to save state
       'grab-op-end',
       this._onGrabOpEnd,
       this
@@ -179,18 +223,28 @@ export default class WindowStateManager extends Extension {
     );
   }
 
+  /**
+   * Cancels pending saves and schedules a full layout restoration after monitor topology changes.
+   *
+   * @returns {void}
+   */
   _handleMonitorsChanged() {
-    if (this._savePending) {
-      GLib.source_remove(this._savePending);
-      this._savePending = null;
-    }
+    this._saveDebouncer?.cancel();
     this._scheduleRefresh(
       'Monitors Changed',
       MONITORS_CHANGED_REFRESH_DELAY_MS
     );
   }
 
-  _handleWindowCreated(display, window) {
+  /**
+   * Handles `Meta.Display::window-created`, waiting for the window actor's `first-frame`
+   * (with `destroy` cleanup) before restoring and monitoring the window.
+   *
+   * @param {Meta.Display} _display - Compositor display emitting the signal.
+   * @param {Meta.Window} window - Newly created window.
+   * @returns {void}
+   */
+  _handleWindowCreated(_display, window) {
     if (!isEligibleWindow(window)) return;
 
     Logger.time('_handleWindowCreated');
@@ -231,6 +285,12 @@ export default class WindowStateManager extends Extension {
     Logger.timeEnd('_handleWindowCreated');
   }
 
+  /**
+   * Schedules targeted restoration and delayed signal monitoring for a newly mapped window.
+   *
+   * @param {Meta.Window} window - Newly mapped eligible window.
+   * @returns {void}
+   */
   _onWindowReady(window) {
     if (!this.windowStates) return;
 
@@ -248,6 +308,10 @@ export default class WindowStateManager extends Extension {
         return GLib.SOURCE_REMOVE;
       }
     );
+    GLib.Source.set_name_by_id(
+      restoreTimeoutId,
+      '[gnome-window-state-manager] restore-window'
+    );
     this._creationTimeouts.add(restoreTimeoutId);
 
     // Attach state change listeners after initial creation settles
@@ -262,16 +326,30 @@ export default class WindowStateManager extends Extension {
         return GLib.SOURCE_REMOVE;
       }
     );
+    GLib.Source.set_name_by_id(
+      monitorTimeoutId,
+      '[gnome-window-state-manager] monitor-window'
+    );
     this._creationTimeouts.add(monitorTimeoutId);
 
     Logger.timeEnd('_onWindowReady');
   }
 
+  /**
+   * Disconnects global display and layout-manager signals.
+   *
+   * @returns {void}
+   */
   _disconnectSignals() {
     global.display.disconnectObject(this);
     Main.layoutManager.disconnectObject(this);
   }
 
+  /**
+   * Disconnects per-window signal listeners from all currently monitored windows.
+   *
+   * @returns {void}
+   */
   _disconnectWindowSignals() {
     if (this._monitoredWindows) {
       for (const window of this._monitoredWindows) {
@@ -281,6 +359,12 @@ export default class WindowStateManager extends Extension {
     }
   }
 
+  /**
+   * Attaches geometry, workspace, and window-state change listeners to an eligible window.
+   *
+   * @param {Meta.Window} window - Live window to monitor.
+   * @returns {void}
+   */
   _monitorWindow(window) {
     if (!isEligibleWindow(window)) return;
     if (!window.get_compositor_private?.()) return;
@@ -307,11 +391,7 @@ export default class WindowStateManager extends Extension {
       this._onWindowStateChange,
       'notify::minimized',
       this._onWindowStateChange,
-      'notify::monitor-changed',
-      this._onWindowStateChange,
       'notify::on-all-workspaces',
-      this._onWindowStateChange,
-      'notify::rect',
       this._onWindowStateChange,
       // Workspace assignment changes
       'workspace-changed',
@@ -320,6 +400,12 @@ export default class WindowStateManager extends Extension {
     );
   }
 
+  /**
+   * Handles `Meta.Window::unmanaged` by removing the window from tracking and disconnecting signals.
+   *
+   * @param {Meta.Window} window - Unmanaged window.
+   * @returns {void}
+   */
   _handleWindowDestroy(window) {
     if (this._monitoredWindows?.has(window)) {
       this._monitoredWindows.delete(window);
@@ -327,21 +413,38 @@ export default class WindowStateManager extends Extension {
     }
   }
 
+  /**
+   * Handles per-window state/geometry notifications, suppressing high-frequency timer churn
+   * during active interactive grab operations (captured on `grab-op-end`).
+   *
+   * @returns {void}
+   */
+  _handleWindowStateChange() {
+    const grabOp = global.display.get_grab_op?.();
+    if (grabOp !== undefined && grabOp !== Meta.GrabOp.NONE) return;
+
+    this._scheduleSave();
+  }
+
+  /**
+   * Cancels all pending debouncers and per-window creation timeouts.
+   *
+   * @returns {void}
+   */
   _clearTimeouts() {
-    if (this._refreshPending) {
-      GLib.source_remove(this._refreshPending);
-      this._refreshPending = null;
-    }
-    if (this._savePending) {
-      GLib.source_remove(this._savePending);
-      this._savePending = null;
-    }
+    this._refreshDebouncer?.cancel();
+    this._saveDebouncer?.cancel();
     if (this._creationTimeouts) {
       this._creationTimeouts.forEach((id) => GLib.source_remove(id));
       this._creationTimeouts.clear();
     }
   }
 
+  /**
+   * Disconnects pending `first-frame`/`destroy` listeners from tracked window actors.
+   *
+   * @returns {void}
+   */
   _clearCreationSignals() {
     if (this._creationActors) {
       for (const actor of this._creationActors) {
@@ -351,9 +454,15 @@ export default class WindowStateManager extends Extension {
     }
   }
 
+  /**
+   * Schedules a debounced full-layout restoration pass.
+   *
+   * @param {string} reason - Diagnostic reason logged at debug verbosity.
+   * @param {number} [delay=INITIAL_REFRESH_DELAY_MS] - Delay in milliseconds before restoring.
+   * @returns {void}
+   */
   _scheduleRefresh(reason, delay = INITIAL_REFRESH_DELAY_MS) {
     Logger.debug('Reason: ' + reason);
-    if (this._refreshPending) GLib.source_remove(this._refreshPending);
 
     const safeDelay = clampDelay(
       delay,
@@ -362,59 +471,70 @@ export default class WindowStateManager extends Extension {
       INITIAL_REFRESH_DELAY_MS
     );
 
-    this._refreshPending = GLib.timeout_add(
-      GLib.PRIORITY_DEFAULT,
+    this._refreshDebouncer?.schedule(
       safeDelay,
-      this._onRefreshTimeout
+      this._onRefreshTimeout,
+      DELAY_SAVE_TO_FILE_MAX
     );
   }
 
+  /**
+   * Executes the scheduled refresh callback.
+   *
+   * @returns {void}
+   */
   _handleRefreshTimeout() {
-    this._refreshPending = null;
     this._refreshState();
-    return GLib.SOURCE_REMOVE;
   }
 
+  /**
+   * Schedules a debounced state save unless a layout refresh is pending or the display
+   * resolution has changed since the last refresh.
+   *
+   * @returns {void}
+   */
   _scheduleSave() {
-    if (!this.windowStates) return;
+    if (!this.windowStates || !this._saveDebouncer) return;
 
     // Do not save post-hotplug or startup positions before a pending refresh completes
     if (
-      this._refreshPending ||
+      this._refreshDebouncer?.isPending ||
       this.windowStates.getWindowSizeKey() !== this.lastRefreshedSize
     ) {
-      if (this._savePending) {
-        GLib.source_remove(this._savePending);
-        this._savePending = null;
-      }
+      this._saveDebouncer.cancel();
       return;
     }
 
     Logger.time('_scheduleSave');
 
-    // If a save is already queued, cancel it and restart the timer
-    if (this._savePending) GLib.source_remove(this._savePending);
-
-    this._savePending = GLib.timeout_add(
-      GLib.PRIORITY_DEFAULT,
+    this._saveDebouncer.schedule(
       this.delaySaveToFile,
-      this._onSaveTimeout
+      this._onSaveTimeout,
+      DELAY_SAVE_TO_FILE_MAX
     );
 
     Logger.timeEnd('_scheduleSave');
   }
 
+  /**
+   * Persists current window positions when the display resolution matches the last refresh.
+   *
+   * @returns {void}
+   */
   _handleSaveTimeout() {
-    this._savePending = null;
     if (
       this.windowStates &&
       this.windowStates.getWindowSizeKey() === this.lastRefreshedSize
     ) {
       this.windowStates.saveWindowPositions();
     }
-    return GLib.SOURCE_REMOVE;
   }
 
+  /**
+   * Restores saved window positions for the active display size and updates `lastRefreshedSize`.
+   *
+   * @returns {void}
+   */
   _refreshState() {
     Logger.time('_refreshState');
 

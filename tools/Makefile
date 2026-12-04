@@ -57,7 +57,7 @@ ZIP_PATH = $(DIST_DIR)/$(ZIPNAME)
 # Targets
 # ---------------------------
 
-.PHONY: all check format lint schemas clean build zip install
+.PHONY: all check format format-check lint schemas clean build zip install
 
 all: zip
 
@@ -67,13 +67,18 @@ check:
 		command -v $$cmd >/dev/null 2>&1 || { $(call log_error, "$$cmd is required but not installed."); exit 1; }; \
 	done
 
-# Format code
+# Format code (manual developer target)
 format: check
 	@$(call log_info, "Formatting code...")
 	$(NPM) run format
 
+# Check formatting without mutating source files
+format-check: check
+	@$(call log_info, "Checking code formatting...")
+	$(NPM) run format:check
+
 # Lint code
-lint: format
+lint: format-check
 	@$(call log_info, "Running lint...")
 	$(NPM) run lint
 
@@ -90,7 +95,7 @@ clean:
 	rm -rf "$(DIST_DIR)"
 
 # Prepare dist folder
-build: lint schemas clean
+build: clean lint schemas
 	@$(call log_info, Preparing dist folder...)
 	mkdir -p "$(DIST_DIR)"
 	@for path in $(DIST_FILES); do \

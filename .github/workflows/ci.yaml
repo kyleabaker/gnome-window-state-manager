@@ -28,7 +28,10 @@ jobs:
         run: npm ci
 
       - name: Check Code Formatting (Lint)
-        run: npx prettier --check '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'
+        run: npm run format:check && npm run lint
+
+      - name: Run GJS QA Fuzz Harness
+        run: npm test
 
       - name: Build Extension
         run: make -f tools/Makefile

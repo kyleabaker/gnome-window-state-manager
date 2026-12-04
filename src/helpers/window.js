@@ -22,8 +22,6 @@
  * along with gnome-shell extension GNOME Window State Manager.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 import Meta from 'gi://Meta';
 
 import { Logger } from './logger.js';
@@ -31,10 +29,26 @@ import { Logger } from './logger.js';
 const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
 
+/** Fallback WM_CLASS used when a window does not expose one. */
+export const UNKNOWN_WM_CLASS = 'unknown';
+
+/**
+ * Checks whether a value is a signed 32-bit integer safe for GLib/Mutter C marshalling.
+ *
+ * @param {unknown} value - Candidate value to validate.
+ * @returns {boolean} `true` if `value` is an integer within `[INT32_MIN, INT32_MAX]`.
+ */
 function isInt32(value) {
   return Number.isInteger(value) && value >= INT32_MIN && value <= INT32_MAX;
 }
 
+/**
+ * Determines whether a `Meta.Window` is an eligible normal top-level desktop window
+ * that should be monitored, saved, and restored.
+ *
+ * @param {Meta.Window | null | undefined} window - Candidate window.
+ * @returns {boolean} `true` for non-transient, non-skip-taskbar `NORMAL` windows.
+ */
 export function isEligibleWindow(window) {
   return Boolean(
     window &&
@@ -45,6 +59,39 @@ export function isEligibleWindow(window) {
   );
 }
 
+/**
+ * Returns the normalized `WM_CLASS` identifier for a window.
+ *
+ * @param {Meta.Window | {wm_class?: string} | null | undefined} window - Window object.
+ * @returns {string} Non-empty `WM_CLASS` string or {@link UNKNOWN_WM_CLASS}.
+ */
+export function getWindowClass(window) {
+  if (typeof window?.get_wm_class === 'function') {
+    return window.get_wm_class() || UNKNOWN_WM_CLASS;
+  }
+  return typeof window?.wm_class === 'string' && window.wm_class.length > 0
+    ? window.wm_class
+    : UNKNOWN_WM_CLASS;
+}
+
+/**
+ * Returns the non-negative workspace index for a live `Meta.Window`.
+ *
+ * @param {Meta.Window | null | undefined} window - Live window object.
+ * @returns {number} Zero-based workspace index, defaulting to `0` if unavailable.
+ */
+export function getWorkspaceIndex(window) {
+  const index = window?.get_workspace?.()?.index?.();
+  return Number.isInteger(index) && index >= 0 ? index : 0;
+}
+
+/**
+ * Compares two frame rectangles for exact geometric equality.
+ *
+ * @param {{x: number, y: number, width: number, height: number} | null | undefined} a - First rectangle.
+ * @param {{x: number, y: number, width: number, height: number} | null | undefined} b - Second rectangle.
+ * @returns {boolean} `true` when both rectangles exist and share identical `x`, `y`, `width`, and `height`.
+ */
 export function rectsEqual(a, b) {
   return (
     Boolean(a && b) &&
@@ -55,16 +102,39 @@ export function rectsEqual(a, b) {
   );
 }
 
+/**
+ * Returns the combined horizontal and vertical `Meta.MaximizeFlags` bitmask.
+ *
+ * @returns {number} Bitmask representing full maximization.
+ */
 function getMaximizeBothMask() {
   return Meta.MaximizeFlags.HORIZONTAL | Meta.MaximizeFlags.VERTICAL;
 }
 
+/**
+ * Checks whether a maximize bitmask represents full (horizontal + vertical) maximization.
+ *
+ * @param {unknown} flags - Candidate bitmask value.
+ * @returns {boolean} `true` when both horizontal and vertical maximize flags are set.
+ */
 function isFullyMaximizedFlags(flags) {
   const both = getMaximizeBothMask();
   return Number.isInteger(flags) && (flags & both) === both;
 }
 
+/**
+ * Serializable snapshot of a single normal `Meta.Window` geometry and window-manager state.
+ *
+ * Security invariant: Plain-object construction strictly whitelists primitive fields
+ * and validates 32-bit signed integer bounds before invoking Mutter C bindings.
+ */
 export class Window {
+  /**
+   * Validates that a deserialized state entry contains a safe, positive int32 frame rectangle.
+   *
+   * @param {unknown} entry - Candidate saved window record.
+   * @returns {boolean} `true` if the entry has valid `_rect` bounds.
+   */
   static isValidSavedEntry(entry) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       return false;
@@ -85,6 +155,11 @@ export class Window {
     );
   }
 
+  /**
+   * Creates a snapshot from a live `Meta.Window` or a validated plain JSON record.
+   *
+   * @param {Meta.Window | object} windowData - Live `Meta.Window` to capture or saved state record.
+   */
   constructor(windowData) {
     // If we passed a MetaWindow object
     if (windowData && typeof windowData.get_frame_rect === 'function') {
@@ -110,15 +185,8 @@ export class Window {
         typeof windowData.get_stable_sequence === 'function'
           ? windowData.get_stable_sequence()
           : null;
-      this._wm_class =
-        typeof windowData.get_wm_class === 'function'
-          ? windowData.get_wm_class() || 'unknown'
-          : windowData.wm_class || 'unknown';
-      const workspaceIndex = windowData.get_workspace?.()?.index?.();
-      this._workspace =
-        Number.isInteger(workspaceIndex) && workspaceIndex >= 0
-          ? workspaceIndex
-          : 0;
+      this._wm_class = getWindowClass(windowData);
+      this._workspace = getWorkspaceIndex(windowData);
     } else {
       // Explicitly whitelist primitive fields to prevent prototype/method shadowing
       const hasValidRect = Window.isValidSavedEntry(windowData);
@@ -145,7 +213,7 @@ export class Window {
         typeof windowData?._wm_class === 'string' &&
         windowData._wm_class.length > 0
           ? windowData._wm_class
-          : 'unknown';
+          : UNKNOWN_WM_CLASS;
       this._workspace =
         Number.isInteger(windowData?._workspace) && windowData._workspace >= 0
           ? windowData._workspace
@@ -153,6 +221,13 @@ export class Window {
     }
   }
 
+  /**
+   * Compares a persisted state record against a live `Meta.Window` without mutating state.
+   *
+   * @param {object} savedState - Persisted window snapshot.
+   * @param {Meta.Window} metaWindow - Live compositor window.
+   * @returns {boolean} `true` when geometry, workspace, and state flags already match.
+   */
   static isStateEqual(savedState, metaWindow) {
     if (!Window.isValidSavedEntry(savedState)) return false;
 
@@ -166,41 +241,43 @@ export class Window {
     if (wantMaximized !== isMaximized) return false;
 
     if (!savedState._on_all_workspaces && !metaWindow.is_on_all_workspaces()) {
-      const currentWorkspace = metaWindow.get_workspace();
-      if (
-        savedState._workspace !==
-        (currentWorkspace ? currentWorkspace.index() : 0)
-      )
-        return false;
+      if (savedState._workspace !== getWorkspaceIndex(metaWindow)) return false;
     }
 
-    if (
-      savedState._minimized !== undefined &&
-      savedState._minimized !== metaWindow.minimized
-    )
-      return false;
-
-    if (
-      savedState._fullscreen !== undefined &&
-      savedState._fullscreen !== metaWindow.fullscreen
-    )
-      return false;
-
-    if (
-      savedState._above !== undefined &&
-      savedState._above !== metaWindow.is_above()
-    )
-      return false;
-
-    if (
-      savedState._on_all_workspaces !== undefined &&
-      savedState._on_all_workspaces !== metaWindow.is_on_all_workspaces()
-    )
-      return false;
+    const booleanChecks = [
+      ['_minimized', metaWindow.minimized],
+      ['_fullscreen', metaWindow.fullscreen],
+      ['_above', metaWindow.is_above()],
+      ['_on_all_workspaces', metaWindow.is_on_all_workspaces()],
+    ];
+    for (const [key, currentVal] of booleanChecks) {
+      if (savedState[key] !== undefined && savedState[key] !== currentVal) {
+        return false;
+      }
+    }
 
     return true;
   }
 
+  /**
+   * Computes the `Meta.MaximizeFlags` bitmask for a live `Meta.Window`.
+   *
+   * @param {Meta.Window} window - Live window object.
+   * @returns {number} Combined maximize flags bitmask.
+   */
+  static getMaximizedFlags(window) {
+    let flags = 0;
+    if (window.maximized_horizontally) flags |= Meta.MaximizeFlags.HORIZONTAL;
+    if (window.maximized_vertically) flags |= Meta.MaximizeFlags.VERTICAL;
+    return flags;
+  }
+
+  /**
+   * Applies this snapshot's workspace, geometry, and state flags onto a live `Meta.Window`.
+   *
+   * @param {Meta.Window} currentWindow - Live compositor window to update.
+   * @returns {void}
+   */
   restore(currentWindow) {
     // Unstick before workspace placement if window should no longer be sticky
     if (!this._on_all_workspaces && currentWindow.is_on_all_workspaces()) {
@@ -220,7 +297,6 @@ export class Window {
 
     this._setMaximized(currentWindow);
     this._setMinimized(currentWindow);
-
     this._setFullscreen(currentWindow);
     this._setIsAbove(currentWindow);
     this._setIsOnAllWorkspaces(currentWindow);
@@ -237,21 +313,33 @@ export class Window {
     }
   }
 
+  /**
+   * Checks whether the live window's frame rectangle matches this snapshot's `_rect`.
+   *
+   * @param {Meta.Window} window - Live compositor window.
+   * @returns {boolean} `true` if rectangles match or no target rectangle is stored.
+   */
   _equalRect(window) {
     if (!this._rect) return true;
     return rectsEqual(this._rect, window.get_frame_rect());
   }
 
+  /**
+   * Moves and resizes a live window to match this snapshot's validated `_rect`.
+   *
+   * @param {Meta.Window} window - Live compositor window.
+   * @returns {void}
+   */
   _moveResizeFrame(window) {
     if (!Window.isValidSavedEntry(this)) return;
 
     Logger.debug(`Resizing window: ${this._rect.x},${this._rect.y}`);
 
-    // Call move_frame first to prime the window position. This fixes issue
-    // where move_resize_frame is ignored in GNOME 45-49 during load.
+    // Prime the target position with move_frame before move_resize_frame so
+    // Wayland/Mutter initial configure events reliably honor both position and size.
     window.move_frame(true, this._rect.x, this._rect.y);
 
-    // Now apply the full move and resize
+    // Apply the full move and resize
     window.move_resize_frame(
       true,
       this._rect.x,
@@ -261,6 +349,12 @@ export class Window {
     );
   }
 
+  /**
+   * Reconciles full-maximization state on the live window.
+   *
+   * @param {Meta.Window} window - Live compositor window.
+   * @returns {void}
+   */
   _setMaximized(window) {
     const wantMaximized = isFullyMaximizedFlags(this._maximized);
     const isMaximized = isFullyMaximizedFlags(Window.getMaximizedFlags(window));
@@ -270,6 +364,12 @@ export class Window {
     }
   }
 
+  /**
+   * Reconciles minimized state on the live window.
+   *
+   * @param {Meta.Window} window - Live compositor window.
+   * @returns {void}
+   */
   _setMinimized(window) {
     if (window.minimized !== this._minimized) {
       if (this._minimized) window.minimize();
@@ -277,13 +377,12 @@ export class Window {
     }
   }
 
-  static getMaximizedFlags(window) {
-    let flags = 0;
-    if (window.maximized_horizontally) flags |= Meta.MaximizeFlags.HORIZONTAL;
-    if (window.maximized_vertically) flags |= Meta.MaximizeFlags.VERTICAL;
-    return flags;
-  }
-
+  /**
+   * Reconciles fullscreen state on the live window.
+   *
+   * @param {Meta.Window} window - Live compositor window.
+   * @returns {void}
+   */
   _setFullscreen(window) {
     if (window.fullscreen !== this._fullscreen) {
       if (this._fullscreen) window.make_fullscreen();
@@ -291,6 +390,12 @@ export class Window {
     }
   }
 
+  /**
+   * Reconciles always-on-top (`above`) state on the live window.
+   *
+   * @param {Meta.Window} window - Live compositor window.
+   * @returns {void}
+   */
   _setIsAbove(window) {
     if (window.is_above() !== this._above) {
       if (this._above) window.make_above();
@@ -298,6 +403,12 @@ export class Window {
     }
   }
 
+  /**
+   * Reconciles sticky (`on-all-workspaces`) state on the live window.
+   *
+   * @param {Meta.Window} window - Live compositor window.
+   * @returns {void}
+   */
   _setIsOnAllWorkspaces(window) {
     if (window.is_on_all_workspaces() !== this._on_all_workspaces) {
       if (this._on_all_workspaces) window.stick();
@@ -305,10 +416,15 @@ export class Window {
     }
   }
 
+  /**
+   * Moves a live window to `workspaceIndex` when valid and different from its current workspace.
+   *
+   * @param {Meta.Window} window - Live compositor window.
+   * @param {number} workspaceIndex - Target zero-based workspace index.
+   * @returns {void}
+   */
   _configureWorkspace(window, workspaceIndex) {
-    // FIX: Access n_workspaces via workspace_manager
     const wsCount = global.workspace_manager.n_workspaces;
-
     const currentWorkspace = window.get_workspace();
     if (
       Number.isInteger(workspaceIndex) &&
