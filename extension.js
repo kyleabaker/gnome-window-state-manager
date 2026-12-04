@@ -28,45 +28,58 @@ import Meta from 'gi://Meta';
 import GLib from 'gi://GLib';
 
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { createSettingsData } from './src/settings/data.js';
 import { Logger } from './src/helpers/logger.js';
+import { isEligibleWindow } from './src/helpers/window.js';
 import { WindowStates } from './src/helpers/windowStates.js';
 
 const EXTENSION_LOG_NAME = 'GNOME Window State Manager';
 const LOG_LEVEL_DEFAULT = Logger.LOG_LEVELS.INFO;
 const LOG_LEVEL_EVERYTHING = Logger.LOG_LEVELS.EVERYTHING;
 
+const DELAY_WINDOW_CREATED_REFRESH_MIN = 0;
+const DELAY_WINDOW_CREATED_REFRESH_MAX = 1000;
+const DELAY_WINDOW_CREATED_REFRESH_DEFAULT = 0;
+
+const DELAY_WINDOW_RESIZE_SIGNALS_MIN = 0;
+const DELAY_WINDOW_RESIZE_SIGNALS_MAX = 1000;
+const DELAY_WINDOW_RESIZE_SIGNALS_DEFAULT = 200;
+
+const DELAY_SAVE_TO_FILE_MIN = 100;
+const DELAY_SAVE_TO_FILE_MAX = 600000;
+const DELAY_SAVE_TO_FILE_DEFAULT = 5000;
+
+const INITIAL_REFRESH_DELAY_MS = 2000;
+const MONITORS_CHANGED_REFRESH_DELAY_MS = 500;
+
+function clampDelay(value, min, max, fallback) {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(Math.trunc(value), min), max);
+}
+
 export default class WindowStateManager extends Extension {
   enable() {
     this._settings = this.getSettings();
     this.settingsData = createSettingsData(this._settings);
-    this.delayWindowCreatedRefresh =
-      this.settingsData.DELAY_WINDOW_CREATED_REFRESH.get();
-    this.delayWindowResizeSignals =
-      this.settingsData.DELAY_WINDOW_RESIZE_SIGNALS.get();
-    this.delaySaveToFile = this.settingsData.DELAY_SAVE_TO_FILE.get();
-
-    const LOG_LEVEL = this.settingsData.ENABLE_LOGGING.get()
-      ? LOG_LEVEL_EVERYTHING
-      : LOG_LEVEL_DEFAULT;
-
-    Logger.init(EXTENSION_LOG_NAME, LOG_LEVEL);
+    this._syncSettings();
+    this._settings.connectObject('changed', () => this._syncSettings(), this);
     Logger.info('Extension enabled.');
 
     const windowStates = new WindowStates();
     this.windowStates = windowStates;
-    this._windowSignals = new Map();
+    this._monitoredWindows = new Set();
     this._creationTimeouts = new Set();
-    this._creationSignalIds = new Map();
+    this._creationActors = new Set();
     this.lastRefreshedSize = this.windowStates.getWindowSizeKey();
 
     // Bind handlers to avoid repeated closure creation
     this._onWindowCreated = this._handleWindowCreated.bind(this);
     this._onGrabOpEnd = this._scheduleSave.bind(this);
+    this._onMonitorsChanged = this._handleMonitorsChanged.bind(this);
     this._onWindowDestroy = this._handleWindowDestroy.bind(this);
     this._onWindowStateChange = this._scheduleSave.bind(this);
-    this._onWorkspaceChanged = this._handleWorkspaceChanged.bind(this);
     this._onSaveTimeout = this._handleSaveTimeout.bind(this);
     this._onRefreshTimeout = this._handleRefreshTimeout.bind(this);
 
@@ -82,7 +95,7 @@ export default class WindowStateManager extends Extension {
       .loadFromFile()
       .then(() => {
         if (this.windowStates !== windowStates) return;
-        this._scheduleRefresh('Initial Load');
+        this._scheduleRefresh('Initial Load', INITIAL_REFRESH_DELAY_MS);
       })
       .catch((e) => {
         Logger.error(`Unexpected error loading saved state: ${e.message}`);
@@ -90,6 +103,7 @@ export default class WindowStateManager extends Extension {
   }
 
   disable() {
+    this._settings?.disconnectObject(this);
     this._disconnectSignals();
     this._disconnectWindowSignals();
     this._clearTimeouts();
@@ -99,52 +113,114 @@ export default class WindowStateManager extends Extension {
     this.windowStates = null;
     this._settings = null;
     this.settingsData = null;
-    this._signals = null;
-    this._windowSignals = null;
+    this._monitoredWindows = null;
     this._creationTimeouts = null;
-    this._creationSignalIds = null;
+    this._creationActors = null;
     this.lastRefreshedSize = null;
     this.delayWindowCreatedRefresh = null;
     this.delayWindowResizeSignals = null;
     this.delaySaveToFile = null;
     this._onWindowCreated = null;
     this._onGrabOpEnd = null;
+    this._onMonitorsChanged = null;
     this._onWindowDestroy = null;
     this._onWindowStateChange = null;
-    this._onWorkspaceChanged = null;
     this._onSaveTimeout = null;
     this._onRefreshTimeout = null;
     Logger.info('Extension disabled.');
     Logger.destroy();
   }
 
-  _connectSignals() {
-    this._signals = [];
+  _syncSettings() {
+    if (!this.settingsData) return;
 
-    // Watch for new windows being opened to restore their specific positions
-    this._signals.push(
-      global.display.connect('window-created', this._onWindowCreated)
+    this.delayWindowCreatedRefresh = clampDelay(
+      this.settingsData.DELAY_WINDOW_CREATED_REFRESH.get(),
+      DELAY_WINDOW_CREATED_REFRESH_MIN,
+      DELAY_WINDOW_CREATED_REFRESH_MAX,
+      DELAY_WINDOW_CREATED_REFRESH_DEFAULT
+    );
+    this.delayWindowResizeSignals = clampDelay(
+      this.settingsData.DELAY_WINDOW_RESIZE_SIGNALS.get(),
+      DELAY_WINDOW_RESIZE_SIGNALS_MIN,
+      DELAY_WINDOW_RESIZE_SIGNALS_MAX,
+      DELAY_WINDOW_RESIZE_SIGNALS_DEFAULT
+    );
+    this.delaySaveToFile = clampDelay(
+      this.settingsData.DELAY_SAVE_TO_FILE.get(),
+      DELAY_SAVE_TO_FILE_MIN,
+      DELAY_SAVE_TO_FILE_MAX,
+      DELAY_SAVE_TO_FILE_DEFAULT
     );
 
-    // Watch for windows being moved/resized to save state
-    this._signals.push(
-      global.display.connect('grab-op-end', this._onGrabOpEnd)
+    const logLevel = this.settingsData.ENABLE_LOGGING.get()
+      ? LOG_LEVEL_EVERYTHING
+      : LOG_LEVEL_DEFAULT;
+
+    Logger.init(EXTENSION_LOG_NAME, logLevel);
+  }
+
+  _connectSignals() {
+    global.display.connectObject(
+      // Watch for new windows being opened to restore their specific positions
+      'window-created',
+      this._onWindowCreated,
+      // Watch for windows being moved/resized to save state
+      'grab-op-end',
+      this._onGrabOpEnd,
+      this
+    );
+
+    // Watch for monitor hotplug/layout changes to restore saved layouts
+    Main.layoutManager.connectObject(
+      'monitors-changed',
+      this._onMonitorsChanged,
+      this
+    );
+  }
+
+  _handleMonitorsChanged() {
+    if (this._savePending) {
+      GLib.source_remove(this._savePending);
+      this._savePending = null;
+    }
+    this._scheduleRefresh(
+      'Monitors Changed',
+      MONITORS_CHANGED_REFRESH_DELAY_MS
     );
   }
 
   _handleWindowCreated(display, window) {
-    if (!this._isValidWindow(window)) return;
+    if (!isEligibleWindow(window)) return;
 
     Logger.time('_handleWindowCreated');
 
     const actor = window.get_compositor_private();
     if (actor) {
-      const signalId = actor.connect('first-frame', () => {
-        this._creationSignalIds.delete(actor);
-        actor.disconnect(signalId);
-        this._onWindowReady(window);
-      });
-      this._creationSignalIds.set(actor, signalId);
+      if (this._creationActors.has(actor)) {
+        Logger.timeEnd('_handleWindowCreated');
+        return;
+      }
+
+      const cleanup = () => {
+        if (!this._creationActors?.has(actor)) return;
+        this._creationActors.delete(actor);
+        actor.disconnectObject(this);
+      };
+
+      this._creationActors.add(actor);
+      actor.connectObject(
+        'first-frame',
+        () => {
+          cleanup();
+          this._onWindowReady(window);
+        },
+        'destroy',
+        () => {
+          cleanup();
+        },
+        this
+      );
     } else {
       Logger.debug(
         'Window first-frame signal not available, using fallback instead.'
@@ -155,101 +231,100 @@ export default class WindowStateManager extends Extension {
     Logger.timeEnd('_handleWindowCreated');
   }
 
-  _handleWorkspaceChanged(window) {
-    const workspace = window.get_workspace();
-    if (workspace) {
-      workspace.activate(global.get_current_time());
-    }
-    this._scheduleSave();
-  }
-
   _onWindowReady(window) {
     if (!this.windowStates) return;
 
     Logger.time('_onWindowReady');
 
-    // Restore position immediately (200ms delay for stability)
-    this._scheduleRefresh('Window Created', this.delayWindowCreatedRefresh);
-
-    // Use GObject property notifications instead of window-state-changed
-    const timeoutId = GLib.timeout_add(
+    // Restore only the newly created window without disturbing other windows
+    const restoreTimeoutId = GLib.timeout_add(
       GLib.PRIORITY_DEFAULT,
-      this.delayWindowResizeSignals,
+      this.delayWindowCreatedRefresh,
       () => {
-        this._creationTimeouts.delete(timeoutId);
-        this._monitorWindow(window);
+        this._creationTimeouts?.delete(restoreTimeoutId);
+        if (this.windowStates && window.get_compositor_private?.()) {
+          this.windowStates.restoreSingleWindow(window);
+        }
         return GLib.SOURCE_REMOVE;
       }
     );
-    this._creationTimeouts.add(timeoutId);
+    this._creationTimeouts.add(restoreTimeoutId);
+
+    // Attach state change listeners after initial creation settles
+    const monitorTimeoutId = GLib.timeout_add(
+      GLib.PRIORITY_DEFAULT,
+      this.delayWindowResizeSignals,
+      () => {
+        this._creationTimeouts?.delete(monitorTimeoutId);
+        if (this.windowStates && window.get_compositor_private?.()) {
+          this._monitorWindow(window);
+        }
+        return GLib.SOURCE_REMOVE;
+      }
+    );
+    this._creationTimeouts.add(monitorTimeoutId);
 
     Logger.timeEnd('_onWindowReady');
   }
 
   _disconnectSignals() {
-    if (this._signals) {
-      for (const signalId of this._signals) {
-        global.display.disconnect(signalId);
-      }
-      this._signals = null;
-    }
+    global.display.disconnectObject(this);
+    Main.layoutManager.disconnectObject(this);
   }
 
   _disconnectWindowSignals() {
-    if (this._windowSignals) {
-      for (const [window, signals] of this._windowSignals) {
-        signals.forEach((id) => window.disconnect(id));
+    if (this._monitoredWindows) {
+      for (const window of this._monitoredWindows) {
+        window.disconnectObject(this);
       }
-      this._windowSignals.clear();
+      this._monitoredWindows.clear();
     }
   }
 
-  _isValidWindow(window) {
-    if (!window || typeof window.get_window_type !== 'function') return false;
-    if (window.get_window_type() !== Meta.WindowType.NORMAL) return false;
-    if (window.is_skip_taskbar?.()) return false;
-    if (window.get_transient_for?.()) return false;
-    return true;
-  }
-
   _monitorWindow(window) {
-    if (!this._isValidWindow(window)) return;
-    if (this._windowSignals.has(window)) return;
+    if (!isEligibleWindow(window)) return;
+    if (!window.get_compositor_private?.()) return;
+    if (this._monitoredWindows.has(window)) return;
 
-    const signals = [];
-
-    // Clean up our tracking if the window is destroyed
-    const destroyId = window.connect('unmanaged', this._onWindowDestroy);
-    signals.push(destroyId);
-
-    // Watch for state changes
-    const stateSignals = [
-      // Direct signals
+    this._monitoredWindows.add(window);
+    window.connectObject(
+      // Clean up our tracking if the window is destroyed
+      'unmanaged',
+      this._onWindowDestroy,
+      // Direct geometry signals
       'position-changed',
+      this._onWindowStateChange,
       'size-changed',
-
-      // Notify Signals
+      this._onWindowStateChange,
+      // GObject property notifications
       'notify::above',
+      this._onWindowStateChange,
       'notify::fullscreen',
+      this._onWindowStateChange,
       'notify::maximized-horizontally',
+      this._onWindowStateChange,
       'notify::maximized-vertically',
+      this._onWindowStateChange,
       'notify::minimized',
+      this._onWindowStateChange,
       'notify::monitor-changed',
+      this._onWindowStateChange,
       'notify::on-all-workspaces',
+      this._onWindowStateChange,
       'notify::rect',
-    ];
-
-    stateSignals.forEach((signal) => {
-      signals.push(window.connect(signal, this._onWindowStateChange));
-    });
-
-    signals.push(window.connect('workspace-changed', this._onWorkspaceChanged));
-
-    this._windowSignals.set(window, signals);
+      this._onWindowStateChange,
+      // Workspace assignment changes
+      'workspace-changed',
+      this._onWindowStateChange,
+      this
+    );
   }
 
   _handleWindowDestroy(window) {
-    this._windowSignals.delete(window);
+    if (this._monitoredWindows?.has(window)) {
+      this._monitoredWindows.delete(window);
+      window.disconnectObject(this);
+    }
   }
 
   _clearTimeouts() {
@@ -268,21 +343,28 @@ export default class WindowStateManager extends Extension {
   }
 
   _clearCreationSignals() {
-    if (this._creationSignalIds) {
-      for (const [actor, id] of this._creationSignalIds) {
-        actor.disconnect(id);
+    if (this._creationActors) {
+      for (const actor of this._creationActors) {
+        actor.disconnectObject(this);
       }
-      this._creationSignalIds.clear();
+      this._creationActors.clear();
     }
   }
 
-  _scheduleRefresh(reason, delay = 2000) {
+  _scheduleRefresh(reason, delay = INITIAL_REFRESH_DELAY_MS) {
     Logger.debug('Reason: ' + reason);
     if (this._refreshPending) GLib.source_remove(this._refreshPending);
 
+    const safeDelay = clampDelay(
+      delay,
+      0,
+      DELAY_SAVE_TO_FILE_MAX,
+      INITIAL_REFRESH_DELAY_MS
+    );
+
     this._refreshPending = GLib.timeout_add(
       GLib.PRIORITY_DEFAULT,
-      delay,
+      safeDelay,
       this._onRefreshTimeout
     );
   }
@@ -294,6 +376,20 @@ export default class WindowStateManager extends Extension {
   }
 
   _scheduleSave() {
+    if (!this.windowStates) return;
+
+    // Do not save post-hotplug or startup positions before a pending refresh completes
+    if (
+      this._refreshPending ||
+      this.windowStates.getWindowSizeKey() !== this.lastRefreshedSize
+    ) {
+      if (this._savePending) {
+        GLib.source_remove(this._savePending);
+        this._savePending = null;
+      }
+      return;
+    }
+
     Logger.time('_scheduleSave');
 
     // If a save is already queued, cancel it and restart the timer
@@ -310,7 +406,10 @@ export default class WindowStateManager extends Extension {
 
   _handleSaveTimeout() {
     this._savePending = null;
-    if (this.windowStates) {
+    if (
+      this.windowStates &&
+      this.windowStates.getWindowSizeKey() === this.lastRefreshedSize
+    ) {
       this.windowStates.saveWindowPositions();
     }
     return GLib.SOURCE_REMOVE;
@@ -323,7 +422,7 @@ export default class WindowStateManager extends Extension {
 
     const currentSize = this.windowStates.getWindowSizeKey();
 
-    // Always attempt restore when triggered by window creation or startup
+    // Always attempt restore when triggered by monitor layout change or startup
     this.windowStates.restoreWindowPositions();
     this.lastRefreshedSize = currentSize;
 

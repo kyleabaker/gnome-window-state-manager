@@ -35,6 +35,35 @@ function isInt32(value) {
   return Number.isInteger(value) && value >= INT32_MIN && value <= INT32_MAX;
 }
 
+export function isEligibleWindow(window) {
+  return Boolean(
+    window &&
+    typeof window.get_window_type === 'function' &&
+    window.get_window_type() === Meta.WindowType.NORMAL &&
+    !window.is_skip_taskbar?.() &&
+    !window.get_transient_for?.()
+  );
+}
+
+export function rectsEqual(a, b) {
+  return (
+    Boolean(a && b) &&
+    a.x === b.x &&
+    a.y === b.y &&
+    a.width === b.width &&
+    a.height === b.height
+  );
+}
+
+function getMaximizeBothMask() {
+  return Meta.MaximizeFlags.HORIZONTAL | Meta.MaximizeFlags.VERTICAL;
+}
+
+function isFullyMaximizedFlags(flags) {
+  const both = getMaximizeBothMask();
+  return Number.isInteger(flags) && (flags & both) === both;
+}
+
 export class Window {
   static isValidSavedEntry(entry) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -63,7 +92,11 @@ export class Window {
 
       this._above = windowData.is_above();
       this._fullscreen = windowData.fullscreen;
-      this._maximized = Window.getMaximizedFlags(windowData);
+      this._maximized = isFullyMaximizedFlags(
+        Window.getMaximizedFlags(windowData)
+      )
+        ? getMaximizeBothMask()
+        : 0;
       this._minimized = windowData.minimized;
       this._on_all_workspaces = windowData.is_on_all_workspaces();
       // Manually map rect properties so JSON.stringify can see them
@@ -89,13 +122,11 @@ export class Window {
     } else {
       // Explicitly whitelist primitive fields to prevent prototype/method shadowing
       const hasValidRect = Window.isValidSavedEntry(windowData);
-      const maxMask =
-        Meta.MaximizeFlags.HORIZONTAL | Meta.MaximizeFlags.VERTICAL;
 
       this._above = Boolean(windowData?._above);
       this._fullscreen = Boolean(windowData?._fullscreen);
-      this._maximized = Number.isInteger(windowData?._maximized)
-        ? windowData._maximized & maxMask
+      this._maximized = isFullyMaximizedFlags(windowData?._maximized)
+        ? getMaximizeBothMask()
         : 0;
       this._minimized = Boolean(windowData?._minimized);
       this._on_all_workspaces = Boolean(windowData?._on_all_workspaces);
@@ -126,23 +157,22 @@ export class Window {
     if (!Window.isValidSavedEntry(savedState)) return false;
 
     const rect = metaWindow.get_frame_rect();
-    if (
-      savedState._rect.x !== rect.x ||
-      savedState._rect.y !== rect.y ||
-      savedState._rect.width !== rect.width ||
-      savedState._rect.height !== rect.height
-    )
-      return false;
+    if (!rectsEqual(savedState._rect, rect)) return false;
 
-    if (savedState._maximized !== Window.getMaximizedFlags(metaWindow))
-      return false;
+    const wantMaximized = isFullyMaximizedFlags(savedState._maximized);
+    const isMaximized = isFullyMaximizedFlags(
+      Window.getMaximizedFlags(metaWindow)
+    );
+    if (wantMaximized !== isMaximized) return false;
 
-    const currentWorkspace = metaWindow.get_workspace();
-    if (
-      savedState._workspace !==
-      (currentWorkspace ? currentWorkspace.index() : 0)
-    )
-      return false;
+    if (!savedState._on_all_workspaces && !metaWindow.is_on_all_workspaces()) {
+      const currentWorkspace = metaWindow.get_workspace();
+      if (
+        savedState._workspace !==
+        (currentWorkspace ? currentWorkspace.index() : 0)
+      )
+        return false;
+    }
 
     if (
       savedState._minimized !== undefined &&
@@ -172,8 +202,15 @@ export class Window {
   }
 
   restore(currentWindow) {
-    // Workspace check must come before movement/resize
-    this._configureWorkspace(currentWindow, this._workspace);
+    // Unstick before workspace placement if window should no longer be sticky
+    if (!this._on_all_workspaces && currentWindow.is_on_all_workspaces()) {
+      currentWindow.unstick();
+    }
+
+    // Workspace check must come before movement/resize (skip for sticky windows)
+    if (!this._on_all_workspaces) {
+      this._configureWorkspace(currentWindow, this._workspace);
+    }
 
     if (this._rect && !this._equalRect(currentWindow)) {
       if (Window.getMaximizedFlags(currentWindow)) currentWindow.unmaximize();
@@ -192,7 +229,9 @@ export class Window {
     if (!this._minimized) {
       const workspace = currentWindow.get_workspace();
       const currentTime = global.get_current_time();
-      if (workspace) workspace.activate(currentTime);
+      if (!this._on_all_workspaces && workspace) {
+        workspace.activate(currentTime);
+      }
 
       currentWindow.activate(currentTime);
     }
@@ -200,13 +239,7 @@ export class Window {
 
   _equalRect(window) {
     if (!this._rect) return true;
-    const r = window.get_frame_rect();
-    return (
-      this._rect.x === r.x &&
-      this._rect.y === r.y &&
-      this._rect.width === r.width &&
-      this._rect.height === r.height
-    );
+    return rectsEqual(this._rect, window.get_frame_rect());
   }
 
   _moveResizeFrame(window) {
@@ -229,9 +262,10 @@ export class Window {
   }
 
   _setMaximized(window) {
-    const current = Window.getMaximizedFlags(window);
-    if (current !== this._maximized) {
-      if (this._maximized) window.maximize();
+    const wantMaximized = isFullyMaximizedFlags(this._maximized);
+    const isMaximized = isFullyMaximizedFlags(Window.getMaximizedFlags(window));
+    if (isMaximized !== wantMaximized) {
+      if (wantMaximized) window.maximize();
       else window.unmaximize();
     }
   }

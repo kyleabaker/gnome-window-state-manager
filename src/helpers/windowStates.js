@@ -29,7 +29,7 @@ import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 
 import { Logger } from './logger.js';
-import { Window } from './window.js';
+import { Window, isEligibleWindow } from './window.js';
 
 const MAX_STATE_FILE_BYTES = 1024 * 1024; // 1 MiB
 const DISPLAY_SIZE_KEY_RE = /^\d+x\d+$/;
@@ -94,7 +94,7 @@ export class WindowStates {
   _getWindows() {
     return global.display
       .get_tab_list(Meta.TabList.NORMAL_ALL, null)
-      .filter((w) => !w.is_skip_taskbar());
+      .filter((w) => isEligibleWindow(w));
   }
 
   getWindowSizeKey() {
@@ -205,6 +205,48 @@ export class WindowStates {
           savedState.restore(window);
         }
       }
+    }
+  }
+
+  restoreSingleWindow(targetWindow) {
+    if (this._destroyed || !this._loaded || !this.windowStates) return;
+    if (!isEligibleWindow(targetWindow)) return;
+
+    const displaySizeKey = this.getWindowSizeKey();
+    const savedLayout = Object.hasOwn(this.windowStates, displaySizeKey)
+      ? this.windowStates[displaySizeKey]
+      : null;
+
+    if (!savedLayout) {
+      Logger.debug(`No saved layout found for resolution ${displaySizeKey}`);
+      return;
+    }
+
+    const wmClass = targetWindow.get_wm_class() || 'unknown';
+    const sameAppWindows = this._getWindows()
+      .filter((w) => (w.get_wm_class() || 'unknown') === wmClass)
+      .map((w) => ({ window: w, seq: w.get_stable_sequence?.() ?? 0 }))
+      .sort((a, b) => a.seq - b.seq);
+
+    const idx = sameAppWindows.findIndex(
+      (item) => item.window === targetWindow
+    );
+    if (idx === -1) return;
+
+    const persistentKey = `${wmClass}:${idx + 1}`;
+    const rawSaved = Object.hasOwn(savedLayout, persistentKey)
+      ? savedLayout[persistentKey]
+      : null;
+
+    if (
+      rawSaved &&
+      Window.isValidSavedEntry(rawSaved) &&
+      !Window.isStateEqual(rawSaved, targetWindow)
+    ) {
+      Logger.debug(`Restoring instance ${idx + 1} of '${wmClass}'`);
+      const savedState =
+        rawSaved instanceof Window ? rawSaved : new Window(rawSaved);
+      savedState.restore(targetWindow);
     }
   }
 
