@@ -1,11 +1,11 @@
-# GNOME Window State Manager for GNOME Shell
+# Window State Manager for GNOME Shell
 
 [![Build and Release Extension](https://github.com/kyleabaker/gnome-window-state-manager/actions/workflows/release.yaml/badge.svg)](https://github.com/kyleabaker/gnome-window-state-manager/actions)
 ![CI Status](https://github.com/kyleabaker/gnome-window-state-manager/actions/workflows/ci.yaml/badge.svg)
 [![Latest Release](https://img.shields.io/github/v/release/kyleabaker/gnome-window-state-manager)](https://github.com/kyleabaker/gnome-window-state-manager/releases)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL_v2-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
 
-GNOME Window State Manager for GNOME Shell. This extension restores window positions for single and multi-screen configurations.
+Window State Manager for GNOME Shell. This extension restores window positions for single and multi-screen configurations.
 
 Window State Manager is a GNOME Shell extension to monitor window states (position on monitor, location, size, etc.) and restore them automatically to their previous positions when a change in layout occurs. It was created to solve an issue with GNOME on wayland where some programs won't remember their positions when device is docked and undocked.
 
