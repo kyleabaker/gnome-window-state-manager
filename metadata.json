@@ -1,10 +1,10 @@
 {
-  "name": "GNOME Window State Manager",
+  "name": "Window State Manager",
   "description": "Monitors and restores window positions, sizes, and workspace assignments across single and multi-monitor configurations.",
   "url": "https://github.com/kyleabaker/gnome-window-state-manager",
   "uuid": "gnome-window-state-manager@kyleabaker.github.com",
   "settings-schema": "org.gnome.shell.extensions.com.github.kyleabaker.gnome-window-state-manager",
   "shell-version": ["49", "50", "51"],
-  "version": 1,
+  "version": "1.0.4",
   "session-modes": ["user"]
 }
