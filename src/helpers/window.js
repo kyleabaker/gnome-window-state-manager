@@ -123,6 +123,31 @@ function isFullyMaximizedFlags(flags) {
 }
 
 /**
+ * Normalizes a maximize bitmask to either full maximization or `0`.
+ *
+ * @param {unknown} flags - Candidate bitmask value.
+ * @returns {number} Full maximization bitmask or `0`.
+ */
+function normalizeMaximizedFlags(flags) {
+  return isFullyMaximizedFlags(flags) ? getMaximizeBothMask() : 0;
+}
+
+/**
+ * Copies a frame rectangle into a plain JSON-serializable object.
+ *
+ * @param {{x: number, y: number, width: number, height: number}} rect - Source rectangle.
+ * @returns {{x: number, y: number, width: number, height: number}} Plain rectangle snapshot.
+ */
+function copyRect(rect) {
+  return {
+    x: rect.x,
+    y: rect.y,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
+/**
  * Serializable snapshot of a single normal `Meta.Window` geometry and window-manager state.
  *
  * Security invariant: Plain-object construction strictly whitelists primitive fields
@@ -161,64 +186,67 @@ export class Window {
    * @param {Meta.Window | object} windowData - Live `Meta.Window` to capture or saved state record.
    */
   constructor(windowData) {
-    // If we passed a MetaWindow object
-    if (windowData && typeof windowData.get_frame_rect === 'function') {
-      const rect = windowData.get_frame_rect();
-
-      this._above = windowData.is_above();
-      this._fullscreen = windowData.fullscreen;
-      this._maximized = isFullyMaximizedFlags(
-        Window.getMaximizedFlags(windowData)
-      )
-        ? getMaximizeBothMask()
-        : 0;
-      this._minimized = windowData.minimized;
-      this._on_all_workspaces = windowData.is_on_all_workspaces();
-      // Manually map rect properties so JSON.stringify can see them
-      this._rect = {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-      };
-      this._stable_sequence =
-        typeof windowData.get_stable_sequence === 'function'
-          ? windowData.get_stable_sequence()
-          : null;
-      this._wm_class = getWindowClass(windowData);
-      this._workspace = getWorkspaceIndex(windowData);
+    if (typeof windowData?.get_frame_rect === 'function') {
+      this._initFromMetaWindow(windowData);
     } else {
-      // Explicitly whitelist primitive fields to prevent prototype/method shadowing
-      const hasValidRect = Window.isValidSavedEntry(windowData);
-
-      this._above = Boolean(windowData?._above);
-      this._fullscreen = Boolean(windowData?._fullscreen);
-      this._maximized = isFullyMaximizedFlags(windowData?._maximized)
-        ? getMaximizeBothMask()
-        : 0;
-      this._minimized = Boolean(windowData?._minimized);
-      this._on_all_workspaces = Boolean(windowData?._on_all_workspaces);
-      this._rect = hasValidRect
-        ? {
-            x: windowData._rect.x,
-            y: windowData._rect.y,
-            width: windowData._rect.width,
-            height: windowData._rect.height,
-          }
-        : null;
-      this._stable_sequence = Number.isInteger(windowData?._stable_sequence)
-        ? windowData._stable_sequence
-        : null;
-      this._wm_class =
-        typeof windowData?._wm_class === 'string' &&
-        windowData._wm_class.length > 0
-          ? windowData._wm_class
-          : UNKNOWN_WM_CLASS;
-      this._workspace =
-        Number.isInteger(windowData?._workspace) && windowData._workspace >= 0
-          ? windowData._workspace
-          : 0;
+      this._initFromSavedData(windowData);
     }
+  }
+
+  /**
+   * Populates snapshot fields from a live `Meta.Window`.
+   *
+   * @param {Meta.Window} metaWindow - Live compositor window.
+   * @returns {void}
+   */
+  _initFromMetaWindow(metaWindow) {
+    const rect = metaWindow.get_frame_rect();
+
+    this._above = metaWindow.is_above();
+    this._fullscreen = metaWindow.fullscreen;
+    this._maximized = normalizeMaximizedFlags(
+      Window.getMaximizedFlags(metaWindow)
+    );
+    this._minimized = metaWindow.minimized;
+    this._on_all_workspaces = metaWindow.is_on_all_workspaces();
+    // Manually map rect properties so JSON.stringify can see them
+    this._rect = copyRect(rect);
+    this._stable_sequence =
+      typeof metaWindow.get_stable_sequence === 'function'
+        ? metaWindow.get_stable_sequence()
+        : null;
+    this._wm_class = getWindowClass(metaWindow);
+    this._workspace = getWorkspaceIndex(metaWindow);
+  }
+
+  /**
+   * Populates snapshot fields from a deserialized plain record using explicit whitelisting
+   * to prevent prototype or method shadowing.
+   *
+   * @param {object} windowData - Candidate saved window record.
+   * @returns {void}
+   */
+  _initFromSavedData(windowData) {
+    const hasValidRect = Window.isValidSavedEntry(windowData);
+
+    this._above = Boolean(windowData?._above);
+    this._fullscreen = Boolean(windowData?._fullscreen);
+    this._maximized = normalizeMaximizedFlags(windowData?._maximized);
+    this._minimized = Boolean(windowData?._minimized);
+    this._on_all_workspaces = Boolean(windowData?._on_all_workspaces);
+    this._rect = hasValidRect ? copyRect(windowData._rect) : null;
+    this._stable_sequence = Number.isInteger(windowData?._stable_sequence)
+      ? windowData._stable_sequence
+      : null;
+    this._wm_class =
+      typeof windowData?._wm_class === 'string' &&
+      windowData._wm_class.length > 0
+        ? windowData._wm_class
+        : UNKNOWN_WM_CLASS;
+    this._workspace =
+      Number.isInteger(windowData?._workspace) && windowData._workspace >= 0
+        ? windowData._workspace
+        : 0;
   }
 
   /**
@@ -430,7 +458,7 @@ export class Window {
       Number.isInteger(workspaceIndex) &&
       workspaceIndex >= 0 &&
       workspaceIndex < wsCount &&
-      (!currentWorkspace || workspaceIndex !== currentWorkspace.index())
+      workspaceIndex !== currentWorkspace?.index()
     ) {
       window.change_workspace_by_index(workspaceIndex, true);
     }

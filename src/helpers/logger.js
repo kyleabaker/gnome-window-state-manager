@@ -71,23 +71,23 @@ export class Logger {
   /**
    * Starts a console timer when debug logging is enabled.
    *
-   * @param {...unknown} args - Timer label parts.
+   * @param {string} label - Timer label.
    * @returns {void}
    */
-  static time(...args) {
+  static time(label) {
     if (this.LOG_LEVEL > this.LOG_LEVELS.INFO)
-      console.time(`[${this.LOG_NAME}] [TIME] ${args}`);
+      console.time(`[${this.LOG_NAME}] [TIME] ${label}`);
   }
 
   /**
    * Ends a console timer started by {@link Logger.time}.
    *
-   * @param {...unknown} args - Timer label parts.
+   * @param {string} label - Timer label.
    * @returns {void}
    */
-  static timeEnd(...args) {
+  static timeEnd(label) {
     if (this.LOG_LEVEL > this.LOG_LEVELS.INFO)
-      console.timeEnd(`[${this.LOG_NAME}] [TIME] ${args}`);
+      console.timeEnd(`[${this.LOG_NAME}] [TIME] ${label}`);
   }
 
   /**

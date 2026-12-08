@@ -23,7 +23,7 @@
  */
 
 // Defensive CI/QA property-testing & fuzz harness for Window and WindowStates invariants.
-// Run locally or in CI: gjs -m tools/qa-fuzz-window-state.js
+// Run locally or in CI: gjs -m tests/fuzz/qa-fuzz-window-state.js
 
 import Gio from 'gi://Gio';
 import GIRepository from 'gi://GIRepository';
@@ -33,6 +33,58 @@ import system from 'system';
 const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
 const WORKSPACE_COUNT = 4;
+
+/**
+ * Prepends a candidate directory to GIRepository's typelib search path across GI versions.
+ *
+ * @param {GIRepository.Repository | null | undefined} repo - Default repository instance.
+ * @param {string} candidate - Directory path containing mutter typelibs.
+ * @returns {void}
+ */
+function prependTypelibSearchPath(repo, candidate) {
+  if (typeof repo?.prepend_search_path === 'function') {
+    repo.prepend_search_path(candidate);
+  } else if (
+    typeof GIRepository.Repository.prepend_search_path === 'function'
+  ) {
+    GIRepository.Repository.prepend_search_path(candidate);
+  }
+}
+
+/**
+ * Registers any `mutter-*` subdirectories directly under `root` as typelib search paths.
+ *
+ * @param {GIRepository.Repository | null | undefined} repo - Default repository instance.
+ * @param {string} root - Parent library directory to scan.
+ * @returns {void}
+ */
+function registerMutterTypelibsInRoot(repo, root) {
+  const dir = Gio.File.new_for_path(root);
+  if (!dir.query_exists(null)) return;
+
+  let enumerator;
+  try {
+    enumerator = dir.enumerate_children(
+      'standard::name,standard::type',
+      Gio.FileQueryInfoFlags.NONE,
+      null
+    );
+  } catch {
+    return;
+  }
+
+  let info;
+  while ((info = enumerator.next_file(null)) !== null) {
+    const name = info.get_name();
+    if (
+      info.get_file_type() === Gio.FileType.DIRECTORY &&
+      name.startsWith('mutter-')
+    ) {
+      prependTypelibSearchPath(repo, GLib.build_filenamev([root, name]));
+    }
+  }
+  enumerator.close(null);
+}
 
 /**
  * Discovers installed mutter typelib directories and prepends them to GIRepository
@@ -54,47 +106,17 @@ function registerMutterTypelibPath() {
   ];
 
   for (const root of searchRoots) {
-    const dir = Gio.File.new_for_path(root);
-    if (!dir.query_exists(null)) continue;
-
-    let enumerator;
-    try {
-      enumerator = dir.enumerate_children(
-        'standard::name,standard::type',
-        Gio.FileQueryInfoFlags.NONE,
-        null
-      );
-    } catch {
-      continue;
-    }
-
-    let info;
-    while ((info = enumerator.next_file(null)) !== null) {
-      const name = info.get_name();
-      if (
-        info.get_file_type() === Gio.FileType.DIRECTORY &&
-        name.startsWith('mutter-')
-      ) {
-        const candidate = GLib.build_filenamev([root, name]);
-        if (typeof repo?.prepend_search_path === 'function') {
-          repo.prepend_search_path(candidate);
-        } else if (
-          typeof GIRepository.Repository.prepend_search_path === 'function'
-        ) {
-          GIRepository.Repository.prepend_search_path(candidate);
-        }
-      }
-    }
-    enumerator.close(null);
+    registerMutterTypelibsInRoot(repo, root);
   }
 }
 
 registerMutterTypelibPath();
 
 const { default: Meta } = await import('gi://Meta');
-const { Logger } = await import('../src/helpers/logger.js');
-const { Window, isEligibleWindow } = await import('../src/helpers/window.js');
-const { WindowStates } = await import('../src/helpers/windowStates.js');
+const { Logger } = await import('../../src/helpers/logger.js');
+const { Window, isEligibleWindow } =
+  await import('../../src/helpers/window.js');
+const { WindowStates } = await import('../../src/helpers/windowStates.js');
 
 Logger.init('QA-Fuzz', Logger.LOG_LEVELS.NOTHING);
 
@@ -113,6 +135,31 @@ function createRng(seed = 0x5eedcafe) {
 }
 
 /**
+ * Safely formats an arbitrary value for diagnostic error messages.
+ *
+ * @param {unknown} val - Value to format.
+ * @returns {string} Human-readable string representation.
+ */
+function formatValue(val) {
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (
+    typeof val === 'string' ||
+    typeof val === 'number' ||
+    typeof val === 'boolean' ||
+    typeof val === 'bigint'
+  ) {
+    return String(val);
+  }
+  if (typeof val === 'symbol') return val.toString();
+  try {
+    return JSON.stringify(val) ?? typeof val;
+  } catch {
+    return typeof val;
+  }
+}
+
+/**
  * Asserts a value satisfies signed 32-bit integer C marshalling invariants.
  *
  * @param {string} name - Parameter identifier for diagnostics.
@@ -121,7 +168,9 @@ function createRng(seed = 0x5eedcafe) {
  */
 function assertInt32(name, val) {
   if (!Number.isInteger(val) || val < INT32_MIN || val > INT32_MAX) {
-    throw new RangeError(`${name} failed int32 marshalling invariant: ${val}`);
+    throw new RangeError(
+      `${name} failed int32 marshalling invariant: ${formatValue(val)}`
+    );
   }
 }
 
@@ -552,7 +601,7 @@ runTest('Randomized property fuzzing (200 iterations)', () => {
     2,
     3,
     99,
-    NaN,
+    Number.NaN,
     Infinity,
     -Infinity,
     INT32_MAX + 1,
