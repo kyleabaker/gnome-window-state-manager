@@ -5,6 +5,6 @@
   "uuid": "gnome-window-state-manager@kyleabaker.github.com",
   "settings-schema": "org.gnome.shell.extensions.com.github.kyleabaker.gnome-window-state-manager",
   "shell-version": ["49", "50", "51"],
-  "version": "1.0.4",
+  "version-name": "1.0.4",
   "session-modes": ["user"]
 }
