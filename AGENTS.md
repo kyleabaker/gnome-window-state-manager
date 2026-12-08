@@ -8,7 +8,7 @@ For system structure, process isolation, data flows, and persistence contracts, 
 
 Run all commands from the repository root:
 
-- `npm test` — run the standalone headless GJS QA/fuzz harness (`gjs -m tools/qa-fuzz-window-state.js`).
+- `npm test` — run the standalone headless GJS QA/fuzz harness (`gjs -m tests/fuzz/qa-fuzz-window-state.js`).
 - `npm run lint` — run ESLint (`eslint .`, enforces Prettier via `eslint-plugin-prettier`).
 - `npm run lint:fix` — auto-fix ESLint issues.
 - `npm run format:check` — verify Prettier formatting across `js,ts,xml,html,json,css,scss,yaml,yml,md`.
@@ -46,7 +46,7 @@ Run all commands from the repository root:
   - Never traverse private Libadwaita widget hierarchies (such as `Adw.HeaderBar` internals).
   - Avoid re-entrant signal mutations inside widget change handlers and prefer `notify::active` or property binding over `Gtk.Switch::state-set`.
   - Because `Adw.PreferencesRow:use-markup` defaults to `true`, disable markup (`use_markup: false`) or escape with `GLib.markup_escape_text()` if dynamic text is ever passed to a row title or subtitle.
-- **Bundle hygiene:** Only package runtime files via `DIST_FILES` in `tools/Makefile` (`schemas`, `src`, `extension.js`, `LICENSE`, `metadata.json`, `prefs.js`). Do not include `assets/`, `README.md`, `tools/`, or repository documentation in release zips. Never mutate source files inside build targets (`build` runs `format-check`, not `format`).
+- **Bundle hygiene:** Only package runtime files via `DIST_FILES` in `tools/Makefile` (`schemas`, `src`, `extension.js`, `LICENSE`, `metadata.json`, `prefs.js`). Do not include `assets/`, `README.md`, `tests/`, `tools/`, or repository documentation in release zips. Never mutate source files inside build targets (`build` runs `format-check`, not `format`).
 
 ## Data Integrity, Persistence & Mutter Conventions
 
@@ -86,5 +86,5 @@ Run all commands from the repository root:
 ## Verification Before Finishing
 
 1. Run `npm run format:check` and `npm run lint`.
-2. Run `npm test` — when changing `Window`, `WindowStates`, eligibility filtering, normalization, or persistence limits, add corresponding coverage in `tools/qa-fuzz-window-state.js`.
+2. Run `npm test` — when changing `Window`, `WindowStates`, eligibility filtering, normalization, or persistence limits, add corresponding coverage in `tests/fuzz/qa-fuzz-window-state.js`.
 3. When modifying packaging, `metadata.json`, or GSettings XML schemas, run `make -f tools/Makefile` to confirm clean schema compilation and zip creation.

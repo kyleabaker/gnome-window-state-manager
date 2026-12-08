@@ -73,7 +73,7 @@ flowchart LR
 2. **Persistent State File Boundary:** `WindowStates` performs asynchronous, cancellable `Gio.File` reads and writes against `$XDG_CONFIG_HOME/gnome-window-state-manager.json` with file type, symlink, size, and schema validation.
 3. **Configuration IPC Boundary:** `prefs.js` and `extension.js` communicate solely via the `Gio.Settings` schema backed by `dconf`. Integer keys are range-constrained in the GSettings schema and clamped at runtime before scheduling GLib timers.
 4. **Session Mode Boundary:** Declaring `"session-modes": ["user"]` ensures GNOME Shell calls `disable()` when transitioning to the lock screen (`unlock-dialog`) and calls `enable()` again upon unlock (which reloads state and runs the initial restoration pass).
-5. **Build & CI Pipeline Boundary:** Local build/maintenance scripts in `tools/` and GitHub Actions workflows in `.github/workflows/` manage formatting checks, linting, headless GJS QA testing, GSettings schema compilation, packaging, and releases.
+5. **Build & CI Pipeline Boundary:** Test suites in `tests/`, local build/maintenance scripts in `tools/`, and GitHub Actions workflows in `.github/workflows/` manage formatting checks, linting, headless GJS QA testing, GSettings schema compilation, packaging, and releases.
 
 ---
 
@@ -90,7 +90,7 @@ flowchart LR
 | `src/settings/data.js`                                                                            | `createSettingsData`; pure-JS factory producing typed `get`/`set` accessors over an injected `Gio.Settings` object.           |
 | `schemas/org.gnome.shell.extensions.com.github.kyleabaker.gnome-window-state-manager.gschema.xml` | GSettings schema defining types, `<range>` bounds, defaults, summaries, and descriptions.                                     |
 | `metadata.json`                                                                                   | Extension manifest consumed by GNOME Shell and EGO (`uuid`, `settings-schema`, `shell-version`, `session-modes`, `version`).  |
-| `tools/qa-fuzz-window-state.js`                                                                   | Standalone headless GJS property-testing and fuzz harness for `Window` and `WindowStates` invariants.                         |
+| `tests/fuzz/qa-fuzz-window-state.js`                                                              | Standalone headless GJS property-testing and fuzz harness for `Window` and `WindowStates` invariants.                         |
 | `tools/Makefile`                                                                                  | Build, format-check, lint, schema compilation, zip packaging, and local installation targets.                                 |
 | `tools/build`, `tools/setup-dev-symlink`, `tools/logs`, `tools/update`                            | Developer convenience scripts for building/installing, dev symlinking, tailing journal logs, and manual npm updates.          |
 | `.github/workflows/ci.yaml`, `.github/workflows/release.yaml`                                     | GitHub Actions workflows for continuous verification and tag-triggered release publishing.                                    |
@@ -344,11 +344,11 @@ Only runtime files listed in `DIST_FILES` are copied into `dist/` and archived i
 - `src/`
 - `schemas/`
 
-Repository assets (`assets/`), documentation (`README.md`, `ARCHITECTURE.md`, `AGENTS.md`), and developer tooling (`tools/`) are excluded from the distributable package.
+Repository assets (`assets/`), documentation (`README.md`, `ARCHITECTURE.md`, `AGENTS.md`), test suites (`tests/`), and developer tooling (`tools/`) are excluded from the distributable package.
 
-### Headless QA Harness (`tools/qa-fuzz-window-state.js`)
+### Headless QA Harness (`tests/fuzz/qa-fuzz-window-state.js`)
 
-Invoked via `npm test` (`gjs -m tools/qa-fuzz-window-state.js`), the harness runs outside a live GNOME Shell session by discovering installed `mutter-*` typelib directories via `GIRepository` before dynamically importing `gi://Meta`, `Window`, `WindowStates`, and `Logger`. It stubs `global` and constructs stateful mock `Meta.Window` objects enforcing signed 32-bit integer C marshalling invariants, covering:
+Invoked via `npm test` (`gjs -m tests/fuzz/qa-fuzz-window-state.js`), the harness runs outside a live GNOME Shell session by discovering installed `mutter-*` typelib directories via `GIRepository` before dynamically importing `gi://Meta`, `Window`, `WindowStates`, and `Logger`. It stubs `global` and constructs stateful mock `Meta.Window` objects enforcing signed 32-bit integer C marshalling invariants, covering:
 
 - Malformed JSON corpus parsing and null-prototype `WindowStates.sanitizeState()` checks
 - Prototype-property `WM_CLASS` collision save/restore round-trips

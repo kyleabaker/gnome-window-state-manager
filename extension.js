@@ -522,10 +522,9 @@ export default class WindowStateManager extends Extension {
    * @returns {void}
    */
   _handleSaveTimeout() {
-    if (
-      this.windowStates &&
-      this.windowStates.getWindowSizeKey() === this.lastRefreshedSize
-    ) {
+    if (!this.windowStates) return;
+
+    if (this.windowStates.getWindowSizeKey() === this.lastRefreshedSize) {
       this.windowStates.saveWindowPositions();
     }
   }
