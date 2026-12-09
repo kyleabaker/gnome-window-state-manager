@@ -7,5 +7,6 @@
   "shell-version": ["49", "50", "51"],
   "url": "https://github.com/kyleabaker/gnome-window-state-manager",
   "uuid": "gnome-window-state-manager@kyleabaker.github.com",
+  "version": 1,
   "version-name": "1.0.4"
 }
